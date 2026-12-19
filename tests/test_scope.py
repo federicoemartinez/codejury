@@ -1,3 +1,4 @@
+import os
 import re
 from pathlib import Path
 
@@ -45,9 +46,16 @@ new file mode 100644
 
 def test_parse_diff() -> None:
     assert parse_diff(DIFF.replace("<TAB>", "\t")) == {
-        "src/a.py": [(3, 3), (11, 12)],
+        "src/a.py": [(3, 3), (11, 12), (21, 22)],
         'café "q".py': [(1, 1)],
     }
+
+
+def test_deletions_touch_the_lines_around_them(repo: Path) -> None:
+    base = commit(repo, {"a.py": "1\n2\n3\n", "b.py": "1\n2\n", "gone.py": "x\n"})
+    _ = commit(repo, {"a.py": "1\n3\n", "b.py": "2\n"})
+    (repo / "gone.py").unlink()
+    assert changed_lines(repo, base) == {"a.py": [(1, 2)], "b.py": [(1, 1)]}
 
 
 def test_changed_lines_include_uncommitted_changes(repo: Path) -> None:
@@ -55,6 +63,12 @@ def test_changed_lines_include_uncommitted_changes(repo: Path) -> None:
     _ = commit(repo, {"a.py": "1\nTWO\n3\n4\n"})
     _ = (repo / "my file.py").write_text("x\ny\n", encoding="utf-8")
     assert changed_lines(repo, base) == {"a.py": [(2, 2)], "my file.py": [(2, 2)]}
+
+
+def test_changed_lines_are_relative_to_the_project_root(repo: Path) -> None:
+    base = commit(repo, {"svc/src/a.py": "1\n", "other/b.py": "1\n"})
+    _ = commit(repo, {"svc/src/a.py": "1\n2\n", "other/b.py": "1\n2\n"})
+    assert changed_lines(repo / "svc", base) == {"src/a.py": [(2, 2)]}
 
 
 def test_changed_lines_ignore_user_git_config(repo: Path) -> None:
@@ -78,6 +92,15 @@ def test_changed_lines_ignore_commits_on_the_base_branch(repo: Path) -> None:
     _ = commit(repo, {"a.py": "1\n2\nTHREE\n"})
     _ = git(repo, "switch", "--quiet", "feature")
     assert changed_lines(repo, "main") == {"a.py": [(2, 2)]}
+
+
+def test_non_utf8_file_names_round_trip(repo: Path) -> None:
+    name = os.fsdecode(b"caf\xe9.py")
+    base = commit(repo, {"a.py": "x\n"})
+    _ = commit(repo, {name: "x\n"})
+    changed = changed_lines(repo, base)
+    assert changed == {name: [(1, 1)]}
+    assert (repo / next(iter(changed))).exists()
 
 
 def test_changed_lines_tolerate_non_utf8_content(repo: Path) -> None:

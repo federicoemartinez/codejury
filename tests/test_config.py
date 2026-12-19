@@ -87,14 +87,31 @@ def test_minimal_config(tmp_path: Path) -> None:
     assert (config.context, config.rules) == ("", ())
 
 
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        (
+            "sources:\n  lint: {cmd: x, format: sarif}\n  lint: {cmd: y, format: sarif}\n",
+            "line 3: duplicate key 'lint'",
+        ),
+        ("sources: {t: {cmd: x, format: sarif}}\nsources: {}\n", "line 2: duplicate key 'sources'"),
+        ("sources: {t: {cmd: x, format: sarif, include: [{a: 1, a: 2}]}}", "duplicate key 'a'"),
+    ],
+)
+def test_duplicate_keys_are_rejected(tmp_path: Path, text: str, error: str) -> None:
+    with pytest.raises(ConfigError, match=re.escape(error)):
+        _ = load_config(write(tmp_path, text))
+
+
 def test_missing_file(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="cannot read config"):
         _ = load_config(tmp_path / "missing.yml")
 
 
-def test_invalid_yaml(tmp_path: Path) -> None:
+@pytest.mark.parametrize("text", ["sources: [unclosed", "sources: {[a]: 1}"])
+def test_invalid_yaml(tmp_path: Path, text: str) -> None:
     with pytest.raises(ConfigError, match="invalid YAML"):
-        _ = load_config(write(tmp_path, "sources: [unclosed"))
+        _ = load_config(write(tmp_path, text))
 
 
 SOURCE = "sources:\n  t:\n    "

@@ -57,6 +57,8 @@ def parse_sarif(stdout: str) -> list[Record]:
     log = _object(_json(stdout))
     records: list[Record] = []
     for run in _array(log.get("runs")):
+        for invocation in _array(_object(run).get("invocations", [])):
+            _check_invocation(_object(invocation))
         for item in _array(_object(run).get("results", [])):
             result = _object(item)
             locations = _array(result.get("locations"))
@@ -76,6 +78,20 @@ def parse_sarif(stdout: str) -> list[Record]:
             _add_severity(record, result.get("level"))
             records.append(record)
     return records
+
+
+def _check_invocation(invocation: dict[str, object]) -> None:
+    # opengrep reports an invalid rule here and still sets executionSuccessful to true
+    for key in ("toolExecutionNotifications", "toolConfigurationNotifications"):
+        for item in _array(invocation.get(key, [])):
+            notification = _object(item)
+            if notification.get("level") == "error":
+                text = _object(notification.get("message", {})).get("text")
+                msg = f"tool reported an error: {text}"
+                raise ValueError(msg)
+    if invocation.get("executionSuccessful") is False:
+        msg = "tool reported an unsuccessful run"
+        raise ValueError(msg)
 
 
 def parse_phpstan(stdout: str) -> list[Record]:

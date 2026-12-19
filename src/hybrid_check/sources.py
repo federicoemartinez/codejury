@@ -1,3 +1,4 @@
+import contextlib
 import importlib
 import runpy
 import subprocess
@@ -53,8 +54,8 @@ def expand(cmd: tuple[str, ...], files: list[str]) -> list[str]:
     argv: list[str] = []
     for token in cmd:
         if token == FILES_PLACEHOLDER:
-            # a changed file named "--config=x" must not become an option of the tool
-            argv.extend(f"./{name}" if name.startswith("-") else name for name in files)
+            # a changed file named "--config=x" or "@args" must not become an option of the tool
+            argv.extend(f"./{name}" if name.startswith(("-", "@")) else name for name in files)
         else:
             argv.append(token)
     return argv
@@ -76,7 +77,8 @@ def _load(ref: str, source: str, root: Path) -> Callable[..., object]:
     module, _, attribute = ref.rpartition(":")
     try:
         if module.endswith(".py"):
-            found = cast("object", runpy.run_path(str(root / module)).get(attribute))
+            with contextlib.chdir(root):
+                found = cast("object", runpy.run_path(module).get(attribute))
         else:
             found = cast("object", getattr(importlib.import_module(module), attribute, None))
     except Exception as exc:
@@ -92,7 +94,8 @@ def _run(item: Prepared, files: list[str], root: Path) -> list[Candidate]:
     name = item.source.name
     if item.source.python:
         try:
-            records = item.function(files, dict(item.source.options))
+            with contextlib.chdir(root):
+                records = item.function(files, dict(item.source.options))
         except Exception as exc:
             msg = f"{name}: plugin raised {type(exc).__name__}: {exc}"
             raise SourceError(msg) from exc

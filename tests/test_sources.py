@@ -33,7 +33,8 @@ ECHO_ARGS = """
 
 
 def test_expand() -> None:
-    assert expand(("t", "{files}", "--x"), ["a.py", "-rf.py"]) == ["t", "a.py", "./-rf.py", "--x"]
+    files = ["a.py", "-rf.py", "@args"]
+    assert expand(("t", "{files}", "--x"), files) == ["t", "a.py", "./-rf.py", "./@args", "--x"]
     assert expand(("t", "{files}"), []) == ["t"]
     assert expand(("t", "."), ["a.py"]) == ["t", "."]
 
@@ -156,6 +157,10 @@ PLUGIN = """
     def parse(stdout):
         return [{"rule_id": "custom", "path": stdout.strip(), "start_line": 2}]
 
+    def where(files, options):
+        import os
+        return [{"rule_id": "cwd", "path": os.path.join(os.getcwd(), "x.py"), "start_line": 1}]
+
     def explode(files, options):
         raise RuntimeError("kaboom")
 
@@ -179,6 +184,16 @@ def test_python_source_and_custom_parsers(tmp_path: Path) -> None:
         ("py", "layer", "a.py", 1),
         ("custom", "custom", "b.py", 2),
     ]
+
+
+def test_python_source_runs_in_the_project_root(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = (tmp_path / "plugin.py").write_text(textwrap.dedent(PLUGIN), encoding="utf-8")
+    monkeypatch.chdir(tmp_path_factory.mktemp("elsewhere"))
+    source = SourceConfig(name="py", python="plugin.py:where")
+    collected = collect(prepare(config(tmp_path, source)), Scope(), tmp_path.resolve())
+    assert [c.path for c in collected.candidates] == ["x.py"]
 
 
 def test_plugin_exception_becomes_source_error(tmp_path: Path) -> None:

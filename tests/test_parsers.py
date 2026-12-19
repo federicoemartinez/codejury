@@ -70,6 +70,37 @@ def test_sarif_result_without_location_is_an_error() -> None:
         _ = PARSERS["sarif"](json.dumps(log))
 
 
+@pytest.mark.parametrize(
+    ("invocation", "error"),
+    [
+        (
+            {
+                "executionSuccessful": True,
+                "toolExecutionNotifications": [
+                    {"level": "warning", "message": {"text": "skipped a file"}},
+                    {"level": "error", "message": {"text": "Invalid rule schema"}},
+                ],
+            },
+            "tool reported an error: Invalid rule schema",
+        ),
+        (
+            {"toolConfigurationNotifications": [{"level": "error", "message": {"text": "bad"}}]},
+            "tool reported an error: bad",
+        ),
+        ({"executionSuccessful": False}, "tool reported an unsuccessful run"),
+    ],
+)
+def test_sarif_tool_failures_are_errors(invocation: dict[str, object], error: str) -> None:
+    log = {"runs": [{"invocations": [invocation], "results": []}]}
+    with pytest.raises(ValueError, match=f"^{re.escape(error)}$"):
+        _ = PARSERS["sarif"](json.dumps(log))
+
+
+def test_sarif_successful_invocation() -> None:
+    log = {"runs": [{"invocations": [{"executionSuccessful": True}], "results": []}]}
+    assert PARSERS["sarif"](json.dumps(log)) == []
+
+
 def test_phpstan() -> None:
     assert parse("phpstan-json", "phpstan.json") == [
         {

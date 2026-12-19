@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ def changed_lines(root: Path, base: str) -> LineRanges:
             "-c",
             "core.quotePath=true",
             "diff",
+            "--relative",
             "--merge-base",
             base,
             "--unified=0",
@@ -77,8 +79,10 @@ def parse_diff(diff: str) -> LineRanges:
             in_header = False
             start = int(match[1])
             count = int(cast("str | None", match[2]) or "1")
-            if path is not None and count:
-                changed.setdefault(path, []).append((start, start + count - 1))
+            # a pure deletion after new line N changes what lines N and N+1 surround
+            lines = (start, start + count - 1) if count else (max(start, 1), start + 1)
+            if path is not None:
+                changed.setdefault(path, []).append(lines)
     return changed
 
 
@@ -116,10 +120,13 @@ def matches(path: str, include: tuple[str, ...]) -> bool:
     return not include or any(fnmatchcase(path, pattern) for pattern in include)
 
 
-def _diff_path(raw: str) -> str:
+def _diff_path(raw: str) -> str | None:
+    if raw == "/dev/null":
+        return None
     if raw.startswith('"'):
-        # git C-quotes unusual names; with core.quotePath=true the quoted form is pure ASCII
-        raw = raw[1:-1].encode("ascii").decode("unicode_escape").encode("latin-1").decode()
+        # git C-quotes unusual names; with core.quotePath=true the quoted form is pure ASCII.
+        # fsdecode keeps undecodable bytes, so the name still reaches the tools unchanged.
+        raw = os.fsdecode(raw[1:-1].encode("ascii").decode("unicode_escape").encode("latin-1"))
     return raw.removeprefix("b/")
 
 

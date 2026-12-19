@@ -53,6 +53,7 @@ def load_config(path: Path) -> Config:
         msg = f"cannot read config: {exc}"
         raise ConfigError(msg) from exc
     try:
+        _reject_duplicate_keys(yaml.compose(text, Loader=yaml.SafeLoader), path)
         data = cast("object", yaml.safe_load(text))
     except yaml.YAMLError as exc:
         msg = f"{path}: invalid YAML: {exc}"
@@ -185,6 +186,24 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
         prompt=_text(raw.get("prompt"), f"{where}.prompt"),
         severity=severity,
     )
+
+
+def _reject_duplicate_keys(node: yaml.Node | None, path: Path) -> None:
+    # PyYAML keeps the last of duplicated keys, which would silently drop a source
+    if isinstance(node, yaml.MappingNode):
+        seen: set[str] = set()
+        for key, value in cast("list[tuple[yaml.Node, yaml.Node]]", node.value):
+            if isinstance(key, yaml.ScalarNode):
+                name = cast("str", key.value)
+                if name in seen:
+                    line = key.start_mark.line + 1
+                    msg = f"{path}: line {line}: duplicate key {name!r}"
+                    raise ConfigError(msg)
+                seen.add(name)
+            _reject_duplicate_keys(value, path)
+    elif isinstance(node, yaml.SequenceNode):
+        for item in cast("list[yaml.Node]", node.value):
+            _reject_duplicate_keys(item, path)
 
 
 def _check_unique_matches(rules: tuple[RuleConfig, ...]) -> None:
