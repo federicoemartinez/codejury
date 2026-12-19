@@ -1,0 +1,247 @@
+import shlex
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast
+
+import yaml
+
+from hybrid_check.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
+
+FILES_PLACEHOLDER = "{files}"
+_TOP_KEYS = frozenset({"context", "sources", "rules"})
+_SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
+_RULE_KEYS = frozenset({"match", "severity", "prompt"})
+_MATCH_KEYS = frozenset({"source", "id"})
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class SourceConfig:
+    name: str
+    cmd: tuple[str, ...] = ()
+    parser: str = ""
+    python: str = ""
+    include: tuple[str, ...] = ()
+    options: dict[str, object] = field(default_factory=dict[str, object])
+
+
+@dataclass(frozen=True)
+class RuleConfig:
+    rule_id: str
+    source: str
+    match_id: str
+    prompt: str
+    severity: Severity
+
+
+@dataclass(frozen=True)
+class Config:
+    root: Path
+    context: str
+    sources: tuple[SourceConfig, ...]
+    rules: tuple[RuleConfig, ...]
+
+
+def load_config(path: Path) -> Config:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        msg = f"cannot read config: {exc}"
+        raise ConfigError(msg) from exc
+    try:
+        data = cast("object", yaml.safe_load(text))
+    except yaml.YAMLError as exc:
+        msg = f"{path}: invalid YAML: {exc}"
+        raise ConfigError(msg) from exc
+    top = _mapping(data, "config")
+    _check_keys(top, _TOP_KEYS, "config")
+    sources = tuple(
+        _source(name, value) for name, value in _mapping(top.get("sources"), "sources").items()
+    )
+    if not sources:
+        msg = "sources: define at least one source"
+        raise ConfigError(msg)
+    names = frozenset(source.name for source in sources)
+    rules = tuple(
+        _rule(rule_id, value, names)
+        for rule_id, value in _mapping(top.get("rules", {}), "rules").items()
+    )
+    _check_unique_matches(rules)
+    return Config(
+        root=path.resolve().parent,
+        context=_context(top.get("context", "")),
+        sources=sources,
+        rules=rules,
+    )
+
+
+def apply_rules(
+    candidates: list[Candidate], rules: tuple[RuleConfig, ...]
+) -> tuple[list[Finding], Counter[str]]:
+    by_match = {(rule.source, rule.match_id): rule for rule in rules}
+    findings: list[Finding] = []
+    dropped: Counter[str] = Counter()
+    for candidate in candidates:
+        rule = by_match.get((candidate.source, candidate.rule_id))
+        prompt = rule.prompt if rule else candidate.prompt
+        if not prompt:
+            dropped[f"{candidate.source}:{candidate.rule_id}"] += 1
+            continue
+        severity = rule.severity if rule else candidate.severity or "warning"
+        findings.append(
+            Finding(
+                candidate=candidate,
+                prompt=prompt,
+                severity=severity,
+                status="untriaged",
+                reason="no-triage",
+            )
+        )
+    return findings, dropped
+
+
+def _source(name: str, value: object) -> SourceConfig:
+    where = f"sources.{name}"
+    raw = _mapping(value, where)
+    _check_keys(raw, _SOURCE_KEYS, where)
+    if ("cmd" in raw) == ("python" in raw):
+        msg = f"{where}: set exactly one of 'cmd' or 'python'"
+        raise ConfigError(msg)
+    include = _text_list(raw.get("include", []), f"{where}.include")
+    if "python" in raw:
+        if "format" in raw:
+            msg = f"{where}.format: not allowed with 'python'"
+            raise ConfigError(msg)
+        return SourceConfig(
+            name=name,
+            python=_ref(raw["python"], f"{where}.python"),
+            include=include,
+            options=_mapping(raw.get("options", {}), f"{where}.options"),
+        )
+    if "options" in raw:
+        msg = f"{where}.options: only allowed with 'python'"
+        raise ConfigError(msg)
+    if "format" not in raw:
+        msg = f"{where}.format: required with 'cmd'"
+        raise ConfigError(msg)
+    return SourceConfig(
+        name=name,
+        cmd=_argv(raw["cmd"], f"{where}.cmd"),
+        parser=_text(raw["format"], f"{where}.format"),
+        include=include,
+    )
+
+
+def _argv(value: object, where: str) -> tuple[str, ...]:
+    command = _text(value, where)
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        msg = f"{where}: {exc}"
+        raise ConfigError(msg) from exc
+    misplaced = [
+        token for token in argv if FILES_PLACEHOLDER in token and token != FILES_PLACEHOLDER
+    ]
+    if misplaced:
+        msg = f"{where}: {FILES_PLACEHOLDER} must be a separate argument, found in {misplaced[0]!r}"
+        raise ConfigError(msg)
+    return tuple(argv)
+
+
+def _ref(value: object, where: str) -> str:
+    ref = _text(value, where)
+    module, _, function = ref.rpartition(":")
+    if not module or not function:
+        msg = f"{where}: expected 'path/to/file.py:function' or 'package.module:function'"
+        raise ConfigError(msg)
+    return ref
+
+
+def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
+    where = f"rules.{rule_id}"
+    raw = _mapping(value, where)
+    _check_keys(raw, _RULE_KEYS, where)
+    match = _mapping(raw.get("match"), f"{where}.match")
+    _check_keys(match, _MATCH_KEYS, f"{where}.match")
+    source = _text(match.get("source"), f"{where}.match.source")
+    if source not in sources:
+        defined = ", ".join(sorted(sources))
+        msg = f"{where}.match.source: unknown source {source!r}; defined: {defined}"
+        raise ConfigError(msg)
+    severity_text = _text(raw.get("severity", "warning"), f"{where}.severity")
+    severity = severity_or_none(severity_text)
+    if severity is None:
+        expected = ", ".join(SEVERITIES)
+        msg = f"{where}.severity: expected one of {expected}, got {severity_text!r}"
+        raise ConfigError(msg)
+    return RuleConfig(
+        rule_id=rule_id,
+        source=source,
+        match_id=_text(match.get("id"), f"{where}.match.id"),
+        prompt=_text(raw.get("prompt"), f"{where}.prompt"),
+        severity=severity,
+    )
+
+
+def _check_unique_matches(rules: tuple[RuleConfig, ...]) -> None:
+    seen: dict[tuple[str, str], str] = {}
+    for rule in rules:
+        key = (rule.source, rule.match_id)
+        if key in seen:
+            msg = f"rules.{rule.rule_id}.match: same source and id as rules.{seen[key]}"
+            raise ConfigError(msg)
+        seen[key] = rule.rule_id
+
+
+def _mapping(value: object, where: str) -> dict[str, object]:
+    if value is None:
+        msg = f"{where}: required"
+        raise ConfigError(msg)
+    if not isinstance(value, dict):
+        msg = f"{where}: expected a mapping"
+        raise ConfigError(msg)
+    mapping = cast("dict[object, object]", value)
+    for key in mapping:
+        if not isinstance(key, str):
+            msg = f"{where}: keys must be strings, got {key!r}"
+            raise ConfigError(msg)
+    return cast("dict[str, object]", mapping)
+
+
+def _check_keys(raw: dict[str, object], allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        msg = f"{where}: unknown key(s) {', '.join(unknown)}; allowed: {', '.join(sorted(allowed))}"
+        raise ConfigError(msg)
+
+
+def _context(value: object) -> str:
+    if not isinstance(value, str):
+        msg = "context: expected a string"
+        raise ConfigError(msg)
+    return value
+
+
+def _text(value: object, where: str) -> str:
+    if value is None:
+        msg = f"{where}: required"
+        raise ConfigError(msg)
+    if not isinstance(value, str):
+        msg = f"{where}: expected a string"
+        raise ConfigError(msg)
+    if not value.strip():
+        msg = f"{where}: must not be empty"
+        raise ConfigError(msg)
+    return value
+
+
+def _text_list(value: object, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        msg = f"{where}: expected a list of strings"
+        raise ConfigError(msg)
+    items = cast("list[object]", value)
+    return tuple(_text(item, f"{where}[{index}]") for index, item in enumerate(items))

@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "Static heuristics find candidates; an LLM triages them against project rules."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pyyaml>=6.0.5",
+]
 
 [project.scripts]
 hybrid-check = "hybrid_check.cli:main"
@@ -70,4 +72,5 @@ dev = [
     "mutmut==3.10.0",
     "pytest>=9.2.0",
     "ruff==0.17.8",
+    "types-pyyaml>=6.0.12.20261217",
 ]
