@@ -1,0 +1,13 @@
+rules:
+  - id: forge-logic-vs-transport
+    languages: [python]
+    severity: WARNING
+    message: HTTP call site
+    metadata:
+      triage: >-
+        Does the function containing this HTTP call also decide what to post, edit
+        or resolve (inspects fingerprints, verdicts or comment state)? Transport
+        functions must only send requests and return data; decisions belong in state.py.
+    pattern-either:
+      - pattern: urlopen(...)
+      - pattern: $M.urlopen(...)

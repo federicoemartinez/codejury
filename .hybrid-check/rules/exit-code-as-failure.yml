@@ -1,0 +1,16 @@
+rules:
+  - id: exit-code-as-failure
+    languages: [python]
+    severity: WARNING
+    message: A process exit code is inspected
+    metadata:
+      triage: >-
+        Is the exit code of an analysis tool used to decide whether that tool
+        failed? Linters exit non-zero when they find issues, so a source counts as
+        failed only when its output cannot be parsed. Exit codes of git or other
+        non-analysis commands are fine.
+    pattern-either:
+      - pattern: $P.returncode
+      - pattern: subprocess.run(..., check=True, ...)
+      - pattern: subprocess.check_output(...)
+      - pattern: subprocess.check_call(...)

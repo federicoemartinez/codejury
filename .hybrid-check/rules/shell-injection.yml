@@ -1,0 +1,17 @@
+rules:
+  - id: shell-injection
+    languages: [python]
+    severity: ERROR
+    message: Command executed through a shell or built from interpolated strings
+    metadata:
+      triage: >-
+        Can untrusted input (paths from a merge request diff, file names, config
+        values) reach a shell or be split into unintended arguments here? A fixed
+        argv list with each untrusted value as its own element is safe.
+    pattern-either:
+      - pattern: subprocess.$FN(..., shell=True, ...)
+      - pattern: subprocess.$FN(f"...", ...)
+      - pattern: subprocess.$FN($A + $B, ...)
+      - pattern: subprocess.$FN($S.format(...), ...)
+      - pattern: subprocess.$FN($S.split(), ...)
+      - pattern: os.system(...)
