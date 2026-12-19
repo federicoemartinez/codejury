@@ -1,6 +1,8 @@
 rules:
   - id: no-silent-drop
     languages: [python]
+    paths:
+      include: ["/src/"]
     severity: WARNING
     message: Candidates or findings are filtered here
     metadata:

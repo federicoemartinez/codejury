@@ -7,9 +7,10 @@ context: |
 
 sources:
   opengrep:
+    # architecture rules limit themselves to src/ with `paths`
     cmd: "opengrep scan --json --quiet --config .codejury/rules {files}"
     format: opengrep-json
-    include: ["src/*.py"]
+    include: ["src/*", "tests/*", "scripts/*", ".codejury/scripts/*", "Makefile", "*.toml", ".github/*"]
   complexity:
     # below the lint gate (10) on purpose: these are candidates, not failures
     cmd: >-

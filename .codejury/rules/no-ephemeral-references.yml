@@ -1,0 +1,14 @@
+rules:
+  - id: no-ephemeral-references
+    languages: [regex]
+    severity: ERROR
+    message: Comment may depend on a spec, plan or work session
+    metadata:
+      triage: >-
+        Does this comment or docstring only make sense with a document or conversation
+        outside the code (a spec or its section numbers, a plan, task or phase, a ruling,
+        a review, a chat session)? Those references go stale; the comment must explain
+        the code on its own. References to stable external standards (SARIF, PEPs, RFCs)
+        and to concepts of this code base (for example a plan of comments) are fine.
+    pattern-regex: >-
+      (?im)(?:#|"""|''')[^\n]*?(?:§|\b(?:specs?|plans?|sessions?|tasks?\s*\d+|rulings?|phase\s*\d+|ledger|design\s+doc|docs/superpowers|as\s+discussed|per\s+the|reviewer|claude)\b)

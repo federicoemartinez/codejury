@@ -1,6 +1,8 @@
 rules:
   - id: exit-code-as-failure
     languages: [python]
+    paths:
+      include: ["/src/"]
     severity: WARNING
     message: A process exit code is inspected
     metadata:

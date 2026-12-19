@@ -1,6 +1,8 @@
 rules:
   - id: forge-logic-vs-transport
     languages: [python]
+    paths:
+      include: ["/src/"]
     severity: WARNING
     message: HTTP call site
     metadata:

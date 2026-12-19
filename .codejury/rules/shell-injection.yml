@@ -1,6 +1,8 @@
 rules:
   - id: shell-injection
     languages: [python]
+    paths:
+      include: ["/src/"]
     severity: ERROR
     message: Command executed through a shell or built from interpolated strings
     metadata:
