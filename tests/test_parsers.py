@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_check.parsers import PARSERS
+from codejury.parsers import PARSERS
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

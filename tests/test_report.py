@@ -2,8 +2,8 @@ import json
 from collections import Counter
 from typing import cast
 
-from hybrid_check.model import Candidate, Finding, Status
-from hybrid_check.report import Summary, render_json, render_text
+from codejury.model import Candidate, Finding, Status
+from codejury.report import Summary, render_json, render_text
 
 
 def finding(path: str, line: int, status: Status) -> Finding:

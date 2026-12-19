@@ -6,7 +6,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import cast
 
-from hybrid_check.model import Candidate
+from codejury.model import Candidate
 
 type LineRanges = dict[str, list[tuple[int, int]]]
 

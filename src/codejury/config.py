@@ -6,7 +6,7 @@ from typing import cast
 
 import yaml
 
-from hybrid_check.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
+from codejury.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
 
 FILES_PLACEHOLDER = "{files}"
 _TOP_KEYS = frozenset({"context", "sources", "rules"})

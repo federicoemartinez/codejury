@@ -38,7 +38,7 @@ def parse_opengrep(stdout: str) -> list[Record]:
         result = _object(item)
         extra = _object(result.get("extra", {}))
         record: Record = {
-            # opengrep prefixes ids with the rule file's directory: "hybrid-check.rules.<id>"
+            # opengrep prefixes ids with the rule file's directory: "codejury.rules.<id>"
             "rule_id": _string(result.get("check_id")).rsplit(".", 1)[-1],
             "path": result.get("path"),
             "start_line": _object(result.get("start")).get("line"),

@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from hybrid_check.config import FILES_PLACEHOLDER, Config, SourceConfig
-from hybrid_check.model import Candidate, CandidateError, candidate_from_dict
-from hybrid_check.parsers import PARSERS
-from hybrid_check.scope import Scope, files_for
+from codejury.config import FILES_PLACEHOLDER, Config, SourceConfig
+from codejury.model import Candidate, CandidateError, candidate_from_dict
+from codejury.parsers import PARSERS
+from codejury.scope import Scope, files_for
 
 _STDERR_LINES = 5
 

@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 
-PACKAGE = Path("src/hybrid_check")
+PACKAGE = Path("src/codejury")
 LAYERS = {
     "model": 0,
     "parsers": 1,
@@ -26,15 +26,15 @@ PROMPT = (
 def imports(tree: ast.Module) -> list[tuple[str, int]]:
     found: list[tuple[str, int]] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "hybrid_check":
+        if isinstance(node, ast.ImportFrom) and node.module == "codejury":
             found.extend((alias.name, node.lineno) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("hybrid_check."):
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("codejury."):
             found.append(((node.module or "").split(".")[1], node.lineno))
         elif isinstance(node, ast.Import):
             found.extend(
                 (alias.name.split(".")[1], node.lineno)
                 for alias in node.names
-                if alias.name.startswith("hybrid_check.")
+                if alias.name.startswith("codejury.")
             )
     return found
 

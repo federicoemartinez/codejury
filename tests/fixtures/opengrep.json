@@ -2,7 +2,7 @@
   "version": "2.2.0",
   "results": [
     {
-      "check_id": "hybrid-check.rules.no-silent-drop",
+      "check_id": "codejury.rules.no-silent-drop",
       "path": "src/a.py",
       "start": {"line": 2, "col": 12, "offset": 30},
       "end": {"line": 4, "col": 43, "offset": 61},

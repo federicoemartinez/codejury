@@ -1,5 +1,5 @@
 context: |
-  hybrid-check is a Python CLI. It runs static analysis tools ("sources"), normalizes
+  codejury is a Python CLI. It runs static analysis tools ("sources"), normalizes
   their output into candidates and asks an LLM to triage each candidate against the
   question of its rule. Stages: run sources, parse, filter by scope, attach rules,
   triage, report. Layers, bottom to top: model, parsers, config, scope, sources,
@@ -7,7 +7,7 @@ context: |
 
 sources:
   opengrep:
-    cmd: "opengrep scan --json --quiet --config .hybrid-check/rules {files}"
+    cmd: "opengrep scan --json --quiet --config .codejury/rules {files}"
     format: opengrep-json
     include: ["src/*.py"]
   complexity:
@@ -18,7 +18,7 @@ sources:
     format: sarif
     include: ["src/*.py"]
   layering:
-    cmd: "python .hybrid-check/scripts/layering.py {files}"
+    cmd: "python .codejury/scripts/layering.py {files}"
     format: hc-json
     include: ["src/*.py"]
 

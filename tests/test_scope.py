@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from gitrepo import commit, git
 
-from hybrid_check.model import Candidate
-from hybrid_check.scope import (
+from codejury.model import Candidate
+from codejury.scope import (
     Scope,
     ScopeError,
     changed_lines,

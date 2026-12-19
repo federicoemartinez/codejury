@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 from gitrepo import commit
 
-from hybrid_check.config import Config, SourceConfig
-from hybrid_check.model import Candidate
-from hybrid_check.scope import Scope
-from hybrid_check.sources import SourceError, collect, expand, prepare
+from codejury.config import Config, SourceConfig
+from codejury.model import Candidate
+from codejury.scope import Scope
+from codejury.sources import SourceError, collect, expand, prepare
 
 
 def config(root: Path, *sources: SourceConfig) -> Config:

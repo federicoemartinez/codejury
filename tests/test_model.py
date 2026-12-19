@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_check.model import (
+from codejury.model import (
     Candidate,
     CandidateError,
     candidate_from_dict,

@@ -3,4 +3,4 @@ __pycache__/
 .coverage
 .tools/
 mutants/
-.hybrid-check/cache.json
+.codejury/cache.json

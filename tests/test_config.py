@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_check.config import (
+from codejury.config import (
     Config,
     ConfigError,
     RuleConfig,
@@ -11,14 +11,14 @@ from hybrid_check.config import (
     apply_rules,
     load_config,
 )
-from hybrid_check.model import Candidate, Finding
+from codejury.model import Candidate, Finding
 
 VALID = """
 context: |
   Hexagonal architecture.
 sources:
   opengrep:
-    cmd: "opengrep scan --json --config '.hybrid-check/rules' {files}"
+    cmd: "opengrep scan --json --config '.codejury/rules' {files}"
     format: opengrep-json
     include: ["*.php"]
   layers:
@@ -39,7 +39,7 @@ rules:
 
 
 def write(tmp_path: Path, text: str) -> Path:
-    path = tmp_path / ".hybrid-check.yml"
+    path = tmp_path / ".codejury.yml"
     _ = path.write_text(text, encoding="utf-8")
     return path
 
@@ -51,7 +51,7 @@ def test_valid_config(tmp_path: Path) -> None:
         sources=(
             SourceConfig(
                 name="opengrep",
-                cmd=("opengrep", "scan", "--json", "--config", ".hybrid-check/rules", "{files}"),
+                cmd=("opengrep", "scan", "--json", "--config", ".codejury/rules", "{files}"),
                 parser="opengrep-json",
                 include=("*.php",),
             ),

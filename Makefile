@@ -52,5 +52,5 @@ mutation:
 	uv run python scripts/check_mutation_score.py mutants/mutmut-cicd-stats.json 85
 
 dogfood: $(TOOLS)/opengrep
-	opengrep test .hybrid-check/rules
-	uv run hybrid-check scan
+	opengrep test .codejury/rules
+	uv run codejury scan

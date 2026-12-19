@@ -2,7 +2,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 
-from hybrid_check.model import STATUSES, Finding
+from codejury.model import STATUSES, Finding
 
 
 @dataclass(frozen=True)
