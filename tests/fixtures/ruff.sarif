@@ -1,0 +1,31 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {"driver": {"name": "ruff"}},
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {"uri": "file:///repo/src/a.py"},
+                "region": {"startLine": 4, "endLine": 9, "startColumn": 5, "endColumn": 6}
+              }
+            }
+          ],
+          "message": {"text": "`f` is too complex (7 > 6)"},
+          "ruleId": "C901"
+        },
+        {
+          "level": "note",
+          "locations": [
+            {"physicalLocation": {"artifactLocation": {"uri": "src/b.py"}, "region": {"startLine": 2}}}
+          ],
+          "message": {"text": "no end line"},
+          "rule": {"id": "X1"}
+        }
+      ]
+    }
+  ]
+}

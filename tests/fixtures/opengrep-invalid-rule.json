@@ -1,0 +1,7 @@
+{
+  "version": "2.2.0",
+  "results": [],
+  "errors": [
+    {"code": 4, "level": "error", "type": "InvalidRuleSchemaError", "message": "Invalid rule schema: missing languages"}
+  ]
+}
