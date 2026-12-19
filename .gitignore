@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+.coverage
+.tools/
+mutants/
+.hybrid-check/cache.json
