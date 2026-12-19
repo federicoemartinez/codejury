@@ -156,12 +156,22 @@ def test_files_for_whole_project_is_empty() -> None:
 
 
 def test_files_for_paths_mode_checks_tracked_files(repo: Path) -> None:
-    _ = commit(repo, {"src/a.py": "x\n", "web/a.js": "x\n", "other/b.php": "x\n", "-d/c.md": ""})
+    _ = commit(repo, {"src/a.py": "x\n", "web/a.js": "x\n", "other/b.php": "x\n", "-x/c.md": ""})
     scope = Scope(paths=("src", "web"))
     assert files_for(("*.py",), scope, repo) == ["src", "web"]
     assert files_for((), scope, repo) == ["src", "web"]
     assert files_for(("*.php",), scope, repo) is None
-    assert files_for(("*.md",), Scope(paths=("-d",)), repo) == ["-d"]
+    assert files_for(("*.md",), Scope(paths=("-x",)), repo) == ["-x"]
+
+
+def test_files_for_paths_mode_sees_untracked_but_not_ignored_files(repo: Path) -> None:
+    _ = commit(repo, {".gitignore": "build/\n"})
+    (repo / "new").mkdir()
+    _ = (repo / "new" / "a.py").write_text("x\n", encoding="utf-8")
+    (repo / "build").mkdir()
+    _ = (repo / "build" / "b.php").write_text("x\n", encoding="utf-8")
+    assert files_for(("*.py",), Scope(paths=("new",)), repo) == ["new"]
+    assert files_for(("*.php",), Scope(paths=("build",)), repo) is None
 
 
 def found(path: str, start: int, end: int) -> Candidate:

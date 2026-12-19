@@ -131,7 +131,11 @@ def _diff_path(raw: str) -> str | None:
 
 
 def _tracked(root: Path, paths: tuple[str, ...]) -> list[str]:
-    return [path for path in _git(root, "ls-files", "-z", "--", *paths).split("\0") if path]
+    # new files count before they are added; ignored files do not
+    listing = _git(
+        root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *paths
+    )
+    return [path for path in listing.split("\0") if path]
 
 
 def _git(root: Path, *args: str) -> str:
