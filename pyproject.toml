@@ -61,6 +61,7 @@ skip_covered = true
 [tool.mutmut]
 source_paths = ["src/"]
 pytest_add_cli_args_test_selection = ["tests/"]
+also_copy = ["scripts/", ".hybrid-check/"]
 
 [dependency-groups]
 dev = [
