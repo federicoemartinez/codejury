@@ -3,6 +3,8 @@ name = "codejury"
 version = "0.1.0"
 description = "Static heuristics find candidates; an LLM triages them against project rules."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "pyyaml>=6.0.5",
@@ -27,7 +29,7 @@ ignore = [
     "D203",    # conflicts with D211
     "D213",    # conflicts with D212
     "COM812",  # conflicts with the formatter
-    "CPY001",  # no per-file copyright headers
+    "CPY001",  # the MIT license lives in LICENSE, not in per-file headers
     "S603",    # every subprocess call is argv-based; audited by the shell-injection dogfood rule
     "S607",    # tools are resolved from PATH by design
 ]
