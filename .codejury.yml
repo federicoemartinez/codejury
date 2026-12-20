@@ -22,6 +22,10 @@ sources:
     cmd: "python .codejury/scripts/layering.py {files}"
     format: hc-json
     include: ["src/*.py"]
+  repeated-strings:
+    cmd: "python .codejury/scripts/repeated_strings.py {files}"
+    format: hc-json
+    include: ["src/*.py"]
 
 rules:
   pipeline-stage-mixing:
