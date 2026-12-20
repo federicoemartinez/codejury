@@ -3,13 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from codejury.model import (
-    Candidate,
-    CandidateError,
-    candidate_from_dict,
-    normalize_path,
-    severity_or_none,
-)
+from codejury.model import Candidate, CandidateError, Severity, candidate_from_dict, normalize_path
 
 ROOT = Path("/repo")
 
@@ -39,7 +33,7 @@ def test_full_record() -> None:
         end_line=9,
         message="m",
         prompt="q?",
-        severity="error",
+        severity=Severity.ERROR,
     )
 
 
@@ -91,11 +85,6 @@ def test_invalid_records_name_the_problem(record: object, error: str) -> None:
 )
 def test_normalize_path(raw: str, expected: str) -> None:
     assert normalize_path(raw, ROOT) == expected
-
-
-def test_severity_or_none() -> None:
-    assert severity_or_none("info") == "info"
-    assert severity_or_none("INFO") is None
 
 
 def test_unknown_fields_message_lists_what_is_allowed() -> None:
