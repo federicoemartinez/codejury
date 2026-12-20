@@ -235,7 +235,7 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
 def _triage(value: object) -> TriageConfig:
     raw = _mapping(value, "triage")
     _check_keys(raw, _TRIAGE_KEYS, "triage")
-    backend_text = _text(raw.get("backend", "none"), "triage.backend")
+    backend_text = _text(raw.get("backend", Backend.NONE), "triage.backend")
     try:
         backend = Backend(backend_text)
     except ValueError:

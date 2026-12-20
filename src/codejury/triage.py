@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import cast
 
 from codejury.config import Config, TriageConfig
-from codejury.model import Finding, Severity, Verdict, verdict_or_none
+from codejury.model import Finding, Severity, Status, Verdict, verdict_or_none
 
 _FORMAT = (
     '{"verdicts": [{"id": "f1", "reason": "...", '
@@ -330,7 +330,7 @@ def _apply(finding: Finding, judgement: Judgement) -> Finding:
     reason = judgement.reason
     if judgement.missing:
         reason += f" (missing: {judgement.missing})"
-    return replace(finding, status=judgement.verdict, reason=reason)
+    return replace(finding, status=Status(judgement.verdict), reason=reason)
 
 
 def _describe(key: str, finding: Finding) -> str:

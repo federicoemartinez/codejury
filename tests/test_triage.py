@@ -388,6 +388,7 @@ def test_run_applies_verdicts_and_reports_missing_context(tmp_path: Path) -> Non
     assert [(f.status, f.reason) for f in result.findings] == [
         ("uncertain", "because (missing: Notifier.notify)")
     ]
+    assert all(isinstance(f.status, Status) for f in result.findings)
     assert prompts[0].system == system_prompt("ctx")
     assert list(result.fresh.values()) == [
         Judgement("because", Verdict.UNCERTAIN, "Notifier.notify")
