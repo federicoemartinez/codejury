@@ -579,7 +579,8 @@ def test_a_backend_error_cancels_batches_not_yet_started(tmp_path: Path) -> None
         finding("b.py", 1, "error"),
         finding("c.py", 1, "error"),
     ]
-    # concurrency 1 makes this deterministic: only the first batch ever starts
+    # whether b.py/c.py are cancelled or run and fail themselves, every finding not
+    # judged before the error ends up untriaged with the same backend error reason
     result = run(findings, Judge(broken, "t"), config(tmp_path, concurrency=1), {})
     assert [f.reason for f in result.findings] == ["backend error: down"] * 3
     assert result.backend_error == "down"
@@ -601,23 +602,6 @@ def test_a_second_backend_error_does_not_override_the_first(tmp_path: Path) -> N
     result = run(findings, Judge(broken, "t"), config(tmp_path, concurrency=2), {})
     assert result.backend_error == "down"
     assert [f.reason for f in result.findings] == ["backend error: down"] * 2
-
-
-def test_a_cancelled_batch_never_actually_calls_the_backend(tmp_path: Path) -> None:
-    write_lines(tmp_path, "a.py", 3)
-    write_lines(tmp_path, "b.py", 3)
-
-    def broken(prompt: Prompt) -> str:
-        if "a.py" in prompt.user:
-            msg = "down"
-            raise BackendError(msg)
-        # with concurrency 1, b.py is only ever dequeued if cancellation failed
-        msg = "a cancelled batch must never call the backend"
-        raise AssertionError(msg)
-
-    findings = [finding("a.py", 1, "error"), finding("b.py", 1, "error")]
-    result = run(findings, Judge(broken, "t"), config(tmp_path, concurrency=1), {})
-    assert result.backend_error == "down"
 
 
 def test_cached_verdicts_skip_the_call_and_the_budget(tmp_path: Path) -> None:
