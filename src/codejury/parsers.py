@@ -2,11 +2,13 @@ import json
 from collections.abc import Callable
 from typing import cast
 
+from codejury.model import Severity
+
 type Parser = Callable[[str], object]
 type Record = dict[str, object]
 
 _ESLINT_ERROR = 2
-_SEVERITY_WORDS = {
+_SEVERITY_WORDS: dict[str, Severity] = {
     "critical": "error",
     "error": "error",
     "high": "error",
