@@ -182,7 +182,8 @@ Detalles:
    - Si no: ventanas de `rango ± context_lines`, fusionando las que se solapan, numeradas.
    - (Ver Fuera de v1 sobre contexto por tree-sitter.)
 3. Los batches se ordenan por severidad máxima (los `error` primero).
-4. Al agotar `max_calls`, lo restante queda `untriaged` con motivo `budget`.
+4. Al agotar `max_calls`, lo restante queda `untriaged` con motivo `budget` (el presupuesto cuenta
+   batches enviados; los reintentos y los batches en cache no cuentan).
 5. Hasta `concurrency` llamadas en paralelo (`ThreadPoolExecutor`).
 
 ### 6.2 Prompt
@@ -212,6 +213,9 @@ Detalles:
 | `none` | Sin triage: todo queda `untriaged` (motivo `no-triage`). Pensado para escribir reglas y ver el recall crudo. |
 
 La opción `--triage` del CLI sobreescribe `triage.backend`.
+
+Backend por defecto: `none` — el código solo sale hacia un tercero cuando la config o `--triage`
+lo pide.
 
 ### 6.4 Cache de veredictos
 
@@ -339,13 +343,14 @@ Layout `src/codejury/`:
 | `scope.py` | diff → rangos cambiados; resolución de paths y `include` |
 | `parsers.py` | parsers built-in (`PARSERS`): salida de cada herramienta → dicts `hc-json` |
 | `sources.py` | ejecución de comandos y plugins, carga de `archivo.py:fn` / `modulo:fn`, validación |
-| `triage.py` | batching, render del prompt, backends, validación de respuestas |
+| `triage.py` | batching, render del prompt, validación de respuestas, cache de veredictos |
+| `backends.py` | factories de backend: `command`, `api` |
 | `state.py` | cache local + estado del sticky + plan de comentarios (lógica pura) |
 | `forge.py` | transporte HTTP GitLab / GitHub |
 | `report.py` | text, json, SARIF, Code Quality |
 | `cli.py` | argparse; orquesta el pipeline |
 
-Orden de capas (de base a tope): `model` → `parsers` → `config` → `scope` → `sources` → `triage` → `state` → `report`, `forge` → `cli`. Un módulo solo importa capas anteriores (lo verifica la regla dogfood `layering`). `config` también resuelve el join candidato→regla (§4.5), porque las reglas son config.
+Orden de capas (de base a tope): `model` → `parsers` → `config` → `scope` → `sources` → `triage` → `backends`, `state` → `report`, `forge` → `cli`. Un módulo solo importa capas anteriores (lo verifica la regla dogfood `layering`). `config` también resuelve el join candidato→regla (§4.5), porque las reglas son config.
 
 Dependencias de runtime: `pyyaml`, `anthropic`. Python ≥ 3.12. Distribución: PyPI, `uvx codejury`.
 

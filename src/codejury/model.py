@@ -5,9 +5,11 @@ from urllib.parse import unquote, urlparse
 
 type Severity = Literal["error", "warning", "info"]
 type Status = Literal["violation", "ok", "uncertain", "untriaged", "dismissed"]
+type Verdict = Literal["violation", "ok", "uncertain"]
 
 SEVERITIES: tuple[Severity, ...] = ("error", "warning", "info")
 STATUSES: tuple[Status, ...] = ("violation", "uncertain", "untriaged", "ok", "dismissed")
+VERDICTS: tuple[Verdict, ...] = ("violation", "ok", "uncertain")
 _FIELDS = frozenset({"rule_id", "path", "start_line", "end_line", "message", "prompt", "severity"})
 
 
@@ -40,6 +42,13 @@ def severity_or_none(value: str) -> Severity | None:
     for severity in SEVERITIES:
         if severity == value:
             return severity
+    return None
+
+
+def verdict_or_none(value: object) -> Verdict | None:
+    for verdict in VERDICTS:
+        if verdict == value:
+            return verdict
     return None
 
 

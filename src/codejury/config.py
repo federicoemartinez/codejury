@@ -9,10 +9,21 @@ import yaml
 from codejury.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
 
 FILES_PLACEHOLDER = "{files}"
-_TOP_KEYS = frozenset({"context", "sources", "rules"})
+BACKENDS: tuple[str, ...] = ("none",)
+_TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
 _RULE_KEYS = frozenset({"match", "severity", "prompt"})
 _MATCH_KEYS = frozenset({"source", "id"})
+_TRIAGE_KEYS = frozenset(
+    {
+        "backend",
+        "max_calls",
+        "max_candidates_per_call",
+        "max_file_lines",
+        "context_lines",
+        "concurrency",
+    }
+)
 
 
 class ConfigError(ValueError):
@@ -39,11 +50,22 @@ class RuleConfig:
 
 
 @dataclass(frozen=True)
+class TriageConfig:
+    backend: str = "none"
+    max_calls: int = 50
+    max_candidates_per_call: int = 15
+    max_file_lines: int = 800
+    context_lines: int = 20
+    concurrency: int = 4
+
+
+@dataclass(frozen=True)
 class Config:
     root: Path
     context: str
     sources: tuple[SourceConfig, ...]
     rules: tuple[RuleConfig, ...]
+    triage: TriageConfig = TriageConfig()
 
 
 def load_config(path: Path) -> Config:
@@ -77,6 +99,7 @@ def load_config(path: Path) -> Config:
         context=_context(top.get("context", "")),
         sources=sources,
         rules=rules,
+        triage=_triage(top["triage"]) if "triage" in top else TriageConfig(),
     )
 
 
@@ -186,6 +209,39 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
         prompt=_text(raw.get("prompt"), f"{where}.prompt"),
         severity=severity,
     )
+
+
+def _triage(value: object) -> TriageConfig:
+    raw = _mapping(value, "triage")
+    _check_keys(raw, _TRIAGE_KEYS, "triage")
+    backend = _text(raw.get("backend", "none"), "triage.backend")
+    if backend not in BACKENDS:
+        msg = f"triage.backend: expected one of {', '.join(BACKENDS)}, got {backend!r}"
+        raise ConfigError(msg)
+    defaults = TriageConfig()
+    return TriageConfig(
+        backend=backend,
+        max_calls=_count(raw.get("max_calls", defaults.max_calls), "triage.max_calls", 1),
+        max_candidates_per_call=_count(
+            raw.get("max_candidates_per_call", defaults.max_candidates_per_call),
+            "triage.max_candidates_per_call",
+            1,
+        ),
+        max_file_lines=_count(
+            raw.get("max_file_lines", defaults.max_file_lines), "triage.max_file_lines", 1
+        ),
+        context_lines=_count(
+            raw.get("context_lines", defaults.context_lines), "triage.context_lines", 0
+        ),
+        concurrency=_count(raw.get("concurrency", defaults.concurrency), "triage.concurrency", 1),
+    )
+
+
+def _count(value: object, where: str, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        msg = f"{where}: expected an integer >= {minimum}, got {value!r}"
+        raise ConfigError(msg)
+    return value
 
 
 def _reject_duplicate_keys(node: yaml.Node | None, path: Path) -> None:
