@@ -13,9 +13,43 @@ PROMPT = (
 )
 
 _BLOCKS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+# the first argument of a call to one of these names a type or a dict field, not a value
+_NAME_ONLY_CALLS = frozenset({"cast", "get", "pop"})
+# nodes with one child that names something rather than holding a value, by attribute
+_NAME_ATTR: dict[type[ast.AST], str] = {
+    ast.Subscript: "slice",
+    ast.keyword: "value",
+    ast.arg: "annotation",
+    ast.AnnAssign: "annotation",
+}
+
+
+def _call_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _is_name_position(node: ast.Constant, parent: ast.AST | None) -> bool:
+    if isinstance(parent, ast.Call):
+        first = bool(parent.args) and parent.args[0] is node
+        return first and _call_name(parent.func) in _NAME_ONLY_CALLS
+    if isinstance(parent, ast.Dict):
+        return node in parent.keys
+    if isinstance(parent, _FUNCTIONS):
+        return parent.returns is node
+    attr = _NAME_ATTR.get(type(parent))
+    return attr is not None and getattr(parent, attr) is node
 
 
 def _skip_nodes(tree: ast.Module) -> set[int]:
+    parents: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
     skip: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, _BLOCKS) and node.body and isinstance(node.body[0], ast.Expr):
@@ -25,6 +59,12 @@ def _skip_nodes(tree: ast.Module) -> set[int]:
         elif isinstance(node, ast.JoinedStr):
             # the literal text parts of an f-string, not expressions nested inside {...}
             skip.update(id(part) for part in node.values if isinstance(part, ast.Constant))
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and _is_name_position(node, parents.get(id(node)))
+        ):
+            skip.add(id(node))
     return skip
 
 
