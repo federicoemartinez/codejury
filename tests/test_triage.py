@@ -288,6 +288,16 @@ def test_parse_verdicts_tolerates_prose_and_fences() -> None:
     }
 
 
+def test_parse_verdicts_skips_an_earlier_brace_with_no_verdicts_key() -> None:
+    text = "The function returns `{}` when empty...\n```json\n" + answer(("f1", "ok")) + "\n```"
+    assert parse_verdicts(text, ["f1"]) == {"f1": Judgement(reason="because", verdict="ok")}
+
+
+def test_parse_verdicts_skips_an_earlier_brace_that_is_not_valid_json() -> None:
+    text = "Looking at `{path: lines}`...\n" + answer(("f1", "ok"))
+    assert parse_verdicts(text, ["f1"]) == {"f1": Judgement(reason="because", verdict="ok")}
+
+
 def test_parse_verdicts_missing_may_be_null() -> None:
     text = json.dumps(
         {"verdicts": [{"id": "f1", "reason": "r", "verdict": "uncertain", "missing": None}]}

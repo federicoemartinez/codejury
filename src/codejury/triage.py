@@ -193,21 +193,9 @@ def render_prompt(system: str, batch: Batch, ids: dict[str, Finding]) -> Prompt:
 
 
 def parse_verdicts(text: str, ids: list[str]) -> dict[str, Judgement]:
-    start = text.find("{")
-    if start < 0:
-        msg = "no JSON object in the response"
-        raise TriageError(msg)
-    try:
-        data = cast("object", json.JSONDecoder().raw_decode(text, start)[0])
-    except json.JSONDecodeError as exc:
-        msg = f"invalid JSON: {exc}"
-        raise TriageError(msg) from exc
-    entries = cast("dict[str, object]", data).get("verdicts") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        msg = 'expected {"verdicts": [...]}'
-        raise TriageError(msg)
+    entries = _verdicts_entries(text)
     judgements: dict[str, Judgement] = {}
-    for entry in cast("list[object]", entries):
+    for entry in entries:
         key, judgement = _judgement(entry)
         if key not in ids or key in judgements:
             msg = f"unexpected or repeated id {key!r}"
@@ -218,6 +206,32 @@ def parse_verdicts(text: str, ids: list[str]) -> dict[str, Judgement]:
         msg = f"no verdict for {', '.join(missing)}"
         raise TriageError(msg)
     return judgements
+
+
+def _verdicts_entries(text: str) -> list[object]:
+    positions = [index for index, char in enumerate(text) if char == "{"]
+    if not positions:
+        msg = "no JSON object in the response"
+        raise TriageError(msg)
+    first_error: json.JSONDecodeError | None = None
+    any_object = False
+    for start in positions:
+        try:
+            data = cast("object", json.JSONDecoder().raw_decode(text, start)[0])
+        except json.JSONDecodeError as exc:
+            first_error = first_error or exc
+            continue
+        if not isinstance(data, dict):
+            continue
+        any_object = True
+        entries = cast("dict[str, object]", data).get("verdicts")
+        if isinstance(entries, list):
+            return cast("list[object]", entries)
+    if any_object:
+        msg = 'expected {"verdicts": [...]}'
+        raise TriageError(msg)
+    msg = f"invalid JSON: {first_error}"
+    raise TriageError(msg) from first_error
 
 
 def cache_key(backend_id: str, system: str, batch: Batch, finding: Finding) -> str:
