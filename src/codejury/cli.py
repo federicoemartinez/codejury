@@ -4,10 +4,12 @@ from collections.abc import Sequence
 from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
+from typing import Literal
 
 from codejury.backends import make_judge
 from codejury.config import (
     BACKENDS,
+    Backend,
     Config,
     ConfigError,
     TriageConfig,
@@ -15,7 +17,7 @@ from codejury.config import (
     check_triage,
     load_config,
 )
-from codejury.model import SEVERITIES, Finding
+from codejury.model import SEVERITIES, Finding, Severity
 from codejury.report import Summary, render_host, render_json, render_text
 from codejury.scope import Scope, ScopeError, changed_lines, in_scope, resolve_paths
 from codejury.sources import SourceError, collect, prepare
@@ -26,15 +28,18 @@ EXIT_OK = 0
 EXIT_VIOLATIONS = 1
 EXIT_ERROR = 2
 
+type OutputFormat = Literal["text", "json"]
+type FailOn = Severity | Literal["never"]
+
 
 class ScanArgs(argparse.Namespace):
     command: str = ""
     paths: Sequence[str] = ()
     diff: str | None = None
     config: Path = Path(".codejury.yml")
-    output_format: str = "text"
-    triage: str | None = None
-    fail_on: str = "error"
+    output_format: OutputFormat = "text"
+    triage: Backend | None = None
+    fail_on: FailOn = "error"
     no_cache: bool = False
     max_calls: int | None = None
 
@@ -123,7 +128,9 @@ def _resolve_triage(triage: TriageConfig, args: ScanArgs) -> TriageConfig:
     return resolved
 
 
-def _render(summary: Summary, triage: TriageConfig, context: str, output_format: str) -> str:
+def _render(
+    summary: Summary, triage: TriageConfig, context: str, output_format: OutputFormat
+) -> str:
     if triage.backend == "host":
         return render_host(host_instructions(context), host_batches(summary.findings), summary)
     return render_json(summary) if output_format == "json" else render_text(summary)
@@ -141,7 +148,7 @@ def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> tuple[li
     return result.findings, result.backend_error
 
 
-def _blocking(findings: list[Finding], fail_on: str) -> bool:
+def _blocking(findings: list[Finding], fail_on: FailOn) -> bool:
     if fail_on == "never":
         return False
     limit = SEVERITIES.index(fail_on)
