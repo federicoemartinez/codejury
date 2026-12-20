@@ -306,7 +306,7 @@ def test_host_mode_prints_json_regardless_of_format(
         "skipped_sources": [],
         "errors": [],
     }
-    assert not (repo / ".codejury" / "cache.json").exists()
+    assert not cache_path(repo).exists()
 
 
 def test_host_override_skips_the_configured_backend_and_the_cache(
@@ -315,7 +315,7 @@ def test_host_override_skips_the_configured_backend_and_the_cache(
     judged_project(repo, "fail")  # a command that would exit 2 if it were ever called
     monkeypatch.chdir(repo)
     assert main(["scan", "--triage", "host"]) == 0
-    assert not (repo / ".codejury" / "cache.json").exists()
+    assert not cache_path(repo).exists()
 
 
 def test_host_mode_exits_2_on_source_errors(
