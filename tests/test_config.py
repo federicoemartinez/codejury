@@ -5,6 +5,7 @@ import pytest
 
 from codejury.config import (
     DEFAULT_MODEL,
+    Backend,
     Config,
     ConfigError,
     RuleConfig,
@@ -13,7 +14,7 @@ from codejury.config import (
     apply_rules,
     load_config,
 )
-from codejury.model import Candidate, Finding
+from codejury.model import Candidate, Finding, Severity, Status
 
 VALID = """
 context: |
@@ -71,14 +72,14 @@ def test_valid_config(tmp_path: Path) -> None:
                 source="opengrep",
                 match_id="query-in-loop",
                 prompt="Is it a real query?",
-                severity="warning",
+                severity=Severity.WARNING,
             ),
             RuleConfig(
                 rule_id="strict",
                 source="layers",
                 match_id="layering",
                 prompt="Wrong layer?",
-                severity="error",
+                severity=Severity.ERROR,
             ),
         ),
     )
@@ -221,11 +222,11 @@ def candidate(rule_id: str, prompt: str | None = None, *, error: bool = False) -
         end_line=1,
         message="m",
         prompt=prompt,
-        severity="error" if error else None,
+        severity=Severity.ERROR if error else None,
     )
 
 
-RULE = RuleConfig(rule_id="r", source="tool", match_id="x", prompt="rule?", severity="info")
+RULE = RuleConfig(rule_id="r", source="tool", match_id="x", prompt="rule?", severity=Severity.INFO)
 
 
 def test_rule_overrides_candidate_prompt_and_severity() -> None:
@@ -233,7 +234,11 @@ def test_rule_overrides_candidate_prompt_and_severity() -> None:
     findings, dropped = apply_rules([found], (RULE,))
     assert findings == [
         Finding(
-            candidate=found, prompt="rule?", severity="info", status="untriaged", reason="no-triage"
+            candidate=found,
+            prompt="rule?",
+            severity=Severity.INFO,
+            status=Status.UNTRIAGED,
+            reason="no-triage",
         )
     ]
     assert not dropped
@@ -256,7 +261,7 @@ def test_rules_match_on_source_and_id() -> None:
 def test_triage_defaults_to_no_backend(tmp_path: Path) -> None:
     config = load_config(write(tmp_path, "sources: {t: {cmd: x, format: sarif}}"))
     assert config.triage == TriageConfig()
-    assert config.triage.backend == "none"
+    assert config.triage.backend == Backend.NONE
     assert config.triage.model == DEFAULT_MODEL == "claude-opus-5"
 
 
@@ -308,7 +313,7 @@ def test_command_backend(tmp_path: Path) -> None:
         "sources: {t: {cmd: x, format: sarif}}\ntriage: {backend: command, command: 'llm -m m'}\n"
     )
     assert load_config(write(tmp_path, text)).triage == TriageConfig(
-        backend="command", command=("llm", "-m", "m")
+        backend=Backend.COMMAND, command=("llm", "-m", "m")
     )
 
 
@@ -332,7 +337,7 @@ def test_invalid_command_backend(tmp_path: Path, triage: str, error: str) -> Non
 def test_api_backend_model(tmp_path: Path) -> None:
     text = "sources: {t: {cmd: x, format: sarif}}\ntriage: {backend: api, model: claude-sonnet-5}\n"
     assert load_config(write(tmp_path, text)).triage == TriageConfig(
-        backend="api", model="claude-sonnet-5"
+        backend=Backend.API, model="claude-sonnet-5"
     )
 
 
