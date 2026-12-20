@@ -138,6 +138,14 @@ def test_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
     assert unreadable[0].reason == "outside the project: ../evil.py"
 
 
+def test_a_path_outside_the_project_does_not_block_other_paths(tmp_path: Path) -> None:
+    write_lines(tmp_path, "ok.py", 3)
+    findings = [finding("../evil.py", 1), finding("ok.py", 1)]
+    batches, unreadable = build_batches(findings, tmp_path, TriageConfig())
+    assert [b.path for b in batches] == ["ok.py"]
+    assert [f.candidate.path for f in unreadable] == ["../evil.py"]
+
+
 def test_absolute_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
     batches, unreadable = build_batches([finding("/etc/passwd", 1)], tmp_path, TriageConfig())
     assert batches == []
@@ -351,6 +359,14 @@ def test_parse_verdicts_rejects_unusable_answers(text: str, error: str) -> None:
         _ = parse_verdicts(text, ["f1", "f2"])
 
 
+def test_parse_verdicts_reports_the_actual_decode_error() -> None:
+    with pytest.raises(
+        TriageError,
+        match=r"^invalid JSON: Expecting property name enclosed in double quotes",
+    ):
+        _ = parse_verdicts("{not json", ["f1"])
+
+
 def test_parse_verdicts_lists_every_missing_id() -> None:
     with pytest.raises(TriageError, match=f"^{re.escape('no verdict for f2, f3')}$"):
         _ = parse_verdicts(answer(("f1", "ok")), ["f1", "f2", "f3"])
@@ -391,6 +407,18 @@ def test_run_retries_once_then_gives_up(tmp_path: Path) -> None:
 def test_all_invalid_is_false_when_nothing_was_sent(tmp_path: Path) -> None:
     result = run([], Judge(lambda _: "garbage", "t"), config(tmp_path), {})
     assert result.all_invalid is False
+
+
+def test_all_invalid_counts_every_sent_batch_not_just_one(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+    result = run(
+        [finding("a.py", 1, "error"), finding("b.py", 1, "error")],
+        Judge(lambda _: "garbage", "t"),
+        config(tmp_path, concurrency=1),
+        {},
+    )
+    assert result.all_invalid is True
 
 
 def test_all_invalid_is_false_when_at_least_one_batch_succeeds(tmp_path: Path) -> None:
@@ -573,6 +601,23 @@ def test_a_second_backend_error_does_not_override_the_first(tmp_path: Path) -> N
     result = run(findings, Judge(broken, "t"), config(tmp_path, concurrency=2), {})
     assert result.backend_error == "down"
     assert [f.reason for f in result.findings] == ["backend error: down"] * 2
+
+
+def test_a_cancelled_batch_never_actually_calls_the_backend(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+
+    def broken(prompt: Prompt) -> str:
+        if "a.py" in prompt.user:
+            msg = "down"
+            raise BackendError(msg)
+        # with concurrency 1, b.py is only ever dequeued if cancellation failed
+        msg = "a cancelled batch must never call the backend"
+        raise AssertionError(msg)
+
+    findings = [finding("a.py", 1, "error"), finding("b.py", 1, "error")]
+    result = run(findings, Judge(broken, "t"), config(tmp_path, concurrency=1), {})
+    assert result.backend_error == "down"
 
 
 def test_cached_verdicts_skip_the_call_and_the_budget(tmp_path: Path) -> None:

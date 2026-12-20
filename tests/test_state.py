@@ -2,6 +2,7 @@ import json
 import tempfile
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -49,6 +50,13 @@ def test_save_cache_creates_nested_parent_directories(tmp_path: Path) -> None:
     assert load_cache(path) == {}
 
 
+def test_save_cache_works_when_the_cache_directory_already_exists(tmp_path: Path) -> None:
+    path = cache_path(tmp_path)
+    save_cache(path, {"k1": Judgement("r", "ok")})
+    save_cache(path, {"k2": Judgement("r2", "violation")})
+    assert load_cache(path) == {"k2": Judgement("r2", "violation")}
+
+
 def test_save_cache_writes_a_gitignore_for_the_cache_directory(tmp_path: Path) -> None:
     path = cache_path(tmp_path)
     save_cache(path, {})
@@ -61,6 +69,14 @@ def test_save_cache_does_not_overwrite_an_existing_gitignore(tmp_path: Path) -> 
     _ = path.parent.joinpath(".gitignore").write_text("custom\n", encoding="utf-8")
     save_cache(path, {})
     assert path.parent.joinpath(".gitignore").read_text(encoding="utf-8") == "custom\n"
+
+
+def test_the_temporary_file_is_created_in_the_cache_directory(tmp_path: Path) -> None:
+    path = cache_path(tmp_path)
+    with patch.object(tempfile, "mkstemp", wraps=tempfile.mkstemp) as spy:
+        save_cache(path, {})
+    assert spy.call_args is not None
+    assert spy.call_args.kwargs["dir"] == path.parent
 
 
 def test_a_failed_save_warns_and_does_not_raise(

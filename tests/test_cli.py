@@ -234,7 +234,8 @@ def test_every_triage_call_failing_warns_without_changing_the_exit_code(
     judged_project(repo, "garbage")
     monkeypatch.chdir(repo)
     assert main(["scan"]) == 0
-    assert "every triage call failed" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err == "codejury: every triage call failed; findings stay untriaged\n"
 
 
 def test_triage_override_and_budget(
