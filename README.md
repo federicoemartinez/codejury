@@ -9,3 +9,5 @@ Design: [docs/superpowers/specs/2026-12-19-codejury-design.md](docs/superpowers/
     make check      # format, lint, types, tests (100% branch coverage), audit, secrets, workflows
     make mutation   # mutation score >= 85%
     make dogfood    # runs codejury on itself (downloads pinned opengrep into .tools/)
+
+`make dogfood` judges findings with Gemini when `LLM_GEMINI_KEY` is set (CI uses the `GEMINI_API_KEY` secret).

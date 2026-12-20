@@ -21,6 +21,9 @@ jobs:
       - run: uv sync --locked
       - run: make check
       - run: make dogfood
+        env:
+          LLM_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
 
   mutation:
     runs-on: ubuntu-24.04
