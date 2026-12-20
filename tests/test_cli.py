@@ -102,9 +102,125 @@ def test_config_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Non
     assert captured.err.startswith("codejury: cannot read config")
 
 
-@pytest.mark.parametrize("argv", [[], ["scan", "--format", "xml"]])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["scan", "--format", "xml"],
+        ["scan", "--triage", "bogus"],
+        ["scan", "--fail-on", "bogus"],
+    ],
+)
 def test_usage_errors(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         _ = main(argv)
     assert exit_info.value.code == 2
     assert "usage: codejury" in capsys.readouterr().err
+
+
+FAKE_LLM = Path(__file__).parent / "fake_llm.py"
+
+
+def judged_project(repo: Path, verdict: str, severity: str = "error") -> None:
+    llm = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_LLM))} {verdict}"
+    _ = project(repo)
+    config = (repo / ".codejury.yml").read_text(encoding="utf-8")
+    config += (
+        f"rules:\n  strict: {{match: {{source: fake, id: r}}, prompt: q, severity: {severity}}}\n"
+    )
+    config += f"triage: {{backend: command, command: '{llm}'}}\n"
+    _ = commit(repo, {".codejury.yml": config})
+
+
+def test_violations_block_with_exit_1(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judged_project(repo, "violation")
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 1
+    assert "violation  error  fake/r" in capsys.readouterr().out
+    assert main(["scan", "--fail-on", "never"]) == 0
+
+
+def test_fail_on_threshold(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    judged_project(repo, "violation", severity="warning")
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 0
+    assert main(["scan", "--fail-on", "warning"]) == 1
+
+
+def test_cache_avoids_a_second_call(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = repo / "calls.log"
+    judged_project(repo, f"ok {shlex.quote(str(log))}")
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 0
+    assert main(["scan"]) == 0
+    assert log.read_text(encoding="utf-8").splitlines() == ["ok"]
+    assert main(["scan", "--no-cache"]) == 0
+    assert log.read_text(encoding="utf-8").splitlines() == ["ok", "ok"]
+
+
+def test_backend_failure_exits_2(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judged_project(repo, "fail")
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 2
+    assert "exited with 3: quota exceeded" in capsys.readouterr().err
+
+
+def test_triage_override_and_budget(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judged_project(repo, "violation")
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--triage", "none"]) == 0
+    _ = capsys.readouterr()
+    # both findings live in one file, so they fit in the single allowed call
+    assert main(["scan", "--max-calls", "1", "--no-cache"]) == 1
+
+
+def test_command_override_needs_a_command(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ = project(repo)
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--triage", "command"]) == 2
+    assert "triage.command: required" in capsys.readouterr().err
+
+
+def test_max_calls_must_be_positive(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        _ = main(["scan", "--max-calls", "0"])
+    err = capsys.readouterr().err
+    assert "--max-calls" in err
+    assert err.endswith("argument --max-calls: must be at least 1\n")
+
+
+TWO_FILES_TOOL = """\
+import json
+print(json.dumps([
+    {"rule_id": "r", "path": "a.py", "start_line": 1, "prompt": "q?", "severity": "error"},
+    {"rule_id": "r", "path": "b.py", "start_line": 1, "prompt": "q?", "severity": "warning"},
+]))
+"""
+
+
+def test_max_calls_limits_how_many_file_batches_are_judged(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_LLM))} violation"
+    _ = (repo / "tool.py").write_text(TWO_FILES_TOOL, encoding="utf-8")
+    config = (
+        "sources:\n"
+        f"  fake: {{cmd: '{shlex.quote(sys.executable)} tool.py {{files}}', format: hc-json}}\n"
+        f"triage: {{backend: command, command: '{llm}'}}\n"
+    )
+    _ = commit(repo, {".codejury.yml": config, "a.py": "1\n", "b.py": "1\n"})
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--max-calls", "1", "--format", "json"]) == 1
+    findings, _ = parse(capsys.readouterr().out)
+    statuses = {cast("str", f["path"]): cast("str", f["status"]) for f in findings}
+    reasons = {cast("str", f["path"]): cast("str", f["reason"]) for f in findings}
+    assert statuses == {"a.py": "violation", "b.py": "untriaged"}
+    assert reasons["b.py"] == "budget exhausted"
