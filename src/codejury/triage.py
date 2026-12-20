@@ -167,9 +167,14 @@ def build_batches(
         by_path.setdefault(finding.candidate.path, []).append(finding)
     batches: list[Batch] = []
     unreadable: list[Finding] = []
+    root = root.resolve()
     for path, group in by_path.items():
+        full = (root / path).resolve()
+        if not full.is_relative_to(root):
+            unreadable.extend(replace(f, reason=f"outside the project: {path}") for f in group)
+            continue
         try:
-            lines = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError as exc:
             reason = f"cannot read {path}: {exc.strerror or exc}"
             unreadable.extend(replace(f, reason=reason) for f in group)

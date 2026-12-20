@@ -130,6 +130,30 @@ def test_unreadable_files_stay_untriaged(tmp_path: Path) -> None:
     assert unreadable[0].reason == "cannot read gone.py: No such file or directory"
 
 
+def test_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
+    outside = tmp_path.parent / "evil.py"
+    _ = outside.write_text("x = 1\n", encoding="utf-8")
+    batches, unreadable = build_batches([finding("../evil.py", 1)], tmp_path, TriageConfig())
+    assert batches == []
+    assert unreadable[0].reason == "outside the project: ../evil.py"
+
+
+def test_absolute_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
+    batches, unreadable = build_batches([finding("/etc/passwd", 1)], tmp_path, TriageConfig())
+    assert batches == []
+    assert unreadable[0].reason == "outside the project: /etc/passwd"
+
+
+def test_a_symlink_leading_outside_the_project_is_not_read(tmp_path: Path) -> None:
+    outside = tmp_path.parent / "evil.py"
+    _ = outside.write_text("x = 1\n", encoding="utf-8")
+    link = tmp_path / "link.py"
+    link.symlink_to(outside)
+    batches, unreadable = build_batches([finding("link.py", 1)], tmp_path, TriageConfig())
+    assert batches == []
+    assert unreadable[0].reason == "outside the project: link.py"
+
+
 def test_an_unreadable_file_does_not_block_other_paths(tmp_path: Path) -> None:
     write_lines(tmp_path, "ok.py", 3)
     findings = [finding("gone.py", 1), finding("ok.py", 1)]
