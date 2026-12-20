@@ -1,14 +1,121 @@
 import sys
 from pathlib import Path
 
+import anthropic
+import httpx2
 import pytest
+from anthropic.types.beta import BetaMessage, BetaTextBlock
 
-from codejury.backends import command_backend, make_judge
+from codejury.backends import VERDICTS_SCHEMA, api_backend, command_backend, make_judge
 from codejury.config import TriageConfig
-from codejury.triage import BackendError, Prompt, parse_verdicts
+from codejury.triage import BackendError, Prompt, TriageError, parse_verdicts
 
 FAKE = (sys.executable, str(Path(__file__).parent / "fake_llm.py"))
 PROMPT = Prompt(system="S", user="Candidates:\n- id: f1\n- id: f2\n")
+
+
+def message(text: str, stop_reason: str = "end_turn") -> BetaMessage:
+    return BetaMessage.model_construct(
+        id="msg_1",
+        type="message",
+        role="assistant",
+        model="claude-opus-5",
+        content=[BetaTextBlock(type="text", text=text)],
+        stop_reason=stop_reason,
+        stop_sequence=None,
+    )
+
+
+class Recorder:
+    def __init__(self, reply: BetaMessage) -> None:
+        self.reply: BetaMessage = reply
+        self.kwargs: dict[str, object] = {}
+
+    def __call__(self, **kwargs: object) -> BetaMessage:
+        self.kwargs = kwargs
+        return self.reply
+
+
+def test_api_request_shape_with_server_side_fallbacks() -> None:
+    recorder = Recorder(message('{"verdicts": []}'))
+    assert api_backend("claude-opus-5", recorder)(PROMPT) == '{"verdicts": []}'
+    kwargs = recorder.kwargs
+    assert kwargs["model"] == "claude-opus-5"
+    assert kwargs["max_tokens"] == 16000
+    assert kwargs["system"] == "S"
+    assert kwargs["messages"] == [{"role": "user", "content": PROMPT.user}]
+    assert kwargs["output_config"] == {"format": {"type": "json_schema", "schema": VERDICTS_SCHEMA}}
+    assert kwargs["fallbacks"] == "default"
+    assert kwargs["betas"] == ["server-side-fallback-2026-07-01"]
+
+
+def test_only_text_blocks_are_joined_with_no_separator() -> None:
+    reply = BetaMessage.model_construct(
+        id="msg_1",
+        type="message",
+        role="assistant",
+        model="claude-opus-5",
+        content=[BetaTextBlock(type="text", text="ab"), BetaTextBlock(type="text", text="cd")],
+        stop_reason="end_turn",
+        stop_sequence=None,
+    )
+    assert api_backend("claude-opus-5", Recorder(reply))(PROMPT) == "abcd"
+
+
+def test_other_models_get_no_fallbacks() -> None:
+    recorder = Recorder(message("{}"))
+    _ = api_backend("claude-sonnet-5", recorder)(PROMPT)
+    assert "fallbacks" not in recorder.kwargs
+
+
+def test_refusal_is_a_triage_error() -> None:
+    with pytest.raises(TriageError, match=r"^the model declined to review this code$"):
+        _ = api_backend("claude-opus-5", Recorder(message("", "refusal")))(PROMPT)
+
+
+def test_api_errors_are_backend_errors() -> None:
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+
+    def down(**_: object) -> BetaMessage:
+        raise anthropic.APIConnectionError(request=request)
+
+    with pytest.raises(BackendError, match="Anthropic API"):
+        _ = api_backend("claude-opus-5", down)(PROMPT)
+
+
+def test_default_client_is_built_lazily_without_a_network_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    assert callable(api_backend("claude-opus-5"))
+
+
+def test_no_credentials_at_all_is_a_backend_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_PROFILE",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_ORGANIZATION_ID",
+        "ANTHROPIC_SERVICE_ACCOUNT_ID",
+        "ANTHROPIC_IDENTITY_TOKEN_FILE",
+        "ANTHROPIC_IDENTITY_TOKEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(BackendError, match="no Anthropic credentials"):
+        _ = api_backend("claude-opus-5")(PROMPT)
+
+
+def test_unrelated_type_errors_are_not_swallowed() -> None:
+    def broken(**_: object) -> BetaMessage:
+        msg = "boom"
+        raise TypeError(msg)
+
+    with pytest.raises(TypeError, match=r"^boom$"):
+        _ = api_backend("claude-opus-5", broken)(PROMPT)
 
 
 def test_command_backend_pipes_the_prompt() -> None:
@@ -37,3 +144,22 @@ def test_missing_command() -> None:
 def test_make_judge_for_command() -> None:
     judge = make_judge(TriageConfig(backend="command", command=(*FAKE, "ok")))
     assert judge.backend_id == "command:" + " ".join([*FAKE, "ok"])
+
+
+def test_make_judge_for_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = Recorder(message("{}"))
+
+    class FakeMessages:
+        create: Recorder = recorder
+
+    class FakeBeta:
+        messages: FakeMessages = FakeMessages()
+
+    class FakeClient:
+        beta: FakeBeta = FakeBeta()
+
+    monkeypatch.setattr(anthropic, "Anthropic", FakeClient)
+    judge = make_judge(TriageConfig(backend="api", model="claude-opus-5"))
+    assert judge.backend_id == "api:claude-opus-5"
+    _ = judge.call(PROMPT)
+    assert recorder.kwargs["model"] == "claude-opus-5"

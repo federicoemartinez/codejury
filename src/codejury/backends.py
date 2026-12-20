@@ -1,14 +1,83 @@
 import shlex
 import subprocess
+from collections.abc import Callable
+from typing import cast
 
-from codejury.config import TriageConfig
-from codejury.triage import BackendError, Call, Judge, Prompt
+import anthropic
+from anthropic.types.beta import BetaMessage
+
+from codejury.config import DEFAULT_MODEL, TriageConfig
+from codejury.triage import BackendError, Call, Judge, Prompt, TriageError
 
 _STDERR_LINES = 5
 
+type Create = Callable[..., BetaMessage]
+
+VERDICTS_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["violation", "ok", "uncertain"]},
+                    "missing": {"type": "string"},
+                },
+                "required": ["id", "reason", "verdict", "missing"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["verdicts"],
+    "additionalProperties": False,
+}
+
 
 def make_judge(triage: TriageConfig) -> Judge:
+    if triage.backend == "api":
+        return Judge(api_backend(triage.model), f"api:{triage.model}")
     return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
+
+
+def api_backend(model: str, create: Create | None = None) -> Call:
+    # cast: basedpyright narrows the default client method to its real overloaded signature
+    # otherwise, rejecting the dict-splat call below even though Call accepts any kwargs
+    send = create or cast("Create", anthropic.Anthropic().beta.messages.create)
+    # server-side fallback is only known to work for the default model; others are sent as is
+    extra: dict[str, object] = (
+        {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+        if model == DEFAULT_MODEL
+        else {}
+    )
+
+    def call(prompt: Prompt) -> str:
+        try:
+            message = send(
+                model=model,
+                max_tokens=16000,
+                system=prompt.system,
+                messages=[{"role": "user", "content": prompt.user}],
+                output_config={"format": {"type": "json_schema", "schema": VERDICTS_SCHEMA}},
+                **extra,
+            )
+        except TypeError as exc:
+            # the SDK raises a plain TypeError, not an APIError, when no credential source resolves
+            if "authentication method" not in str(exc):
+                raise
+            msg = f"no Anthropic credentials: {exc}"
+            raise BackendError(msg) from exc
+        except anthropic.APIError as exc:
+            msg = f"Anthropic API error: {exc}"
+            raise BackendError(msg) from exc
+        if message.stop_reason == "refusal":
+            msg = "the model declined to review this code"
+            raise TriageError(msg)
+        return "".join(block.text for block in message.content if block.type == "text")
+
+    return call
 
 
 def command_backend(argv: tuple[str, ...]) -> Call:
