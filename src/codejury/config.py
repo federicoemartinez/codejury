@@ -216,7 +216,7 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
         defined = ", ".join(sorted(sources))
         msg = f"{where}.match.source: unknown source {source!r}; defined: {defined}"
         raise ConfigError(msg)
-    severity_text = _text(raw.get("severity", "warning"), f"{where}.severity")
+    severity_text = _text(raw.get("severity", Severity.WARNING), f"{where}.severity")
     try:
         severity = Severity(severity_text)
     except ValueError:

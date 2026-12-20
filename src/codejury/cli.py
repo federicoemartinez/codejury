@@ -28,6 +28,8 @@ EXIT_OK = 0
 EXIT_VIOLATIONS = 1
 EXIT_ERROR = 2
 
+DEFAULT_CONFIG_PATH = Path(".codejury.yml")
+
 
 class OutputFormat(StrEnum):
     TEXT = "text"
@@ -45,7 +47,7 @@ class ScanArgs(argparse.Namespace):
     command: str = ""
     paths: Sequence[str] = ()
     diff: str | None = None
-    config: Path = Path(".codejury.yml")
+    config: Path = DEFAULT_CONFIG_PATH
     output_format: str = OutputFormat.TEXT.value
     triage: str | None = None
     fail_on: str = FailOn.ERROR.value
@@ -67,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     _ = scan_parser.add_argument(
         "--diff", metavar="BASE", help="only lines changed since the merge-base with BASE"
     )
-    _ = scan_parser.add_argument("--config", type=Path, default=Path(".codejury.yml"))
+    _ = scan_parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     _ = scan_parser.add_argument(
         "--format",
         dest="output_format",

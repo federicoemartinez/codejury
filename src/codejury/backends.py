@@ -7,6 +7,7 @@ import anthropic
 from anthropic.types.beta import BetaMessage
 
 from codejury.config import DEFAULT_MODEL, Backend, TriageConfig
+from codejury.model import Verdict
 from codejury.triage import BackendError, Call, Judge, Prompt, TriageError
 
 _STDERR_LINES = 5
@@ -23,7 +24,7 @@ VERDICTS_SCHEMA: dict[str, object] = {
                 "properties": {
                     "id": {"type": "string"},
                     "reason": {"type": "string"},
-                    "verdict": {"type": "string", "enum": ["violation", "ok", "uncertain"]},
+                    "verdict": {"type": "string", "enum": [member.value for member in Verdict]},
                     "missing": {"type": "string"},
                 },
                 "required": ["id", "reason", "verdict", "missing"],
