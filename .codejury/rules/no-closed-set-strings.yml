@@ -1,0 +1,21 @@
+rules:
+  - id: no-closed-set-strings
+    languages: [python]
+    paths:
+      include: ["/src/"]
+    severity: WARNING
+    message: A value is compared or matched against a string literal
+    metadata:
+      triage: >-
+        Is this string literal a member of a closed set of codejury values that has, or
+        should have, a StrEnum member (Severity, Status, Verdict, Backend, OutputFormat,
+        FailOn), rather than vocabulary of an external format being parsed (JSON keys,
+        SARIF levels, tool output values, git arguments) or a value used only once?
+    pattern-either:
+      - pattern: $X == "$S"
+      - pattern: $X != "$S"
+      - pattern: $X in ("$A", ...)
+      - pattern: |
+          match ...:
+              case "$S":
+                  ...
