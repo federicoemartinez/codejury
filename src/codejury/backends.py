@@ -43,7 +43,8 @@ def make_judge(triage: TriageConfig) -> Judge:
         case Backend.COMMAND:
             return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
         case Backend.NONE | Backend.HOST:
-            msg = f"make_judge: no judge for backend {triage.backend!r}"
+            # .value!r, not !r: Enum's own repr would show "<Backend.NONE: 'none'>"
+            msg = f"make_judge: no judge for backend {triage.backend.value!r}"
             raise ValueError(msg)
         case _:
             assert_never(triage.backend)

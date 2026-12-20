@@ -1,18 +1,19 @@
 import shlex
 from collections import Counter
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import cast
 
 import yaml
 
-from codejury.model import Candidate, Finding, ReprAsValue, Severity, Status
+from codejury.model import Candidate, Finding, Severity, Status
 
 FILES_PLACEHOLDER = "{files}"
 DEFAULT_MODEL = "claude-opus-5"
 
 
-class Backend(ReprAsValue):
+class Backend(StrEnum):
     NONE = "none"
     COMMAND = "command"
     API = "api"

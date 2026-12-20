@@ -1,16 +1,8 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import cast, override
+from typing import cast
 from urllib.parse import unquote, urlparse
-
-
-class ReprAsValue(StrEnum):
-    # argparse reprs each `choices` entry in its own error text; without this override
-    # that text would show "<Backend.NONE: 'none'>" instead of the original "'none'"
-    @override
-    def __repr__(self) -> str:
-        return repr(self.value)
 
 
 class Severity(StrEnum):

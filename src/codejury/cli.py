@@ -1,6 +1,6 @@
 import argparse
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from enum import StrEnum
 from importlib.metadata import version
@@ -17,7 +17,7 @@ from codejury.config import (
     check_triage,
     load_config,
 )
-from codejury.model import Finding, ReprAsValue, Severity, Status
+from codejury.model import Finding, Severity, Status
 from codejury.report import Summary, render_host, render_json, render_text
 from codejury.scope import Scope, ScopeError, changed_lines, in_scope, resolve_paths
 from codejury.sources import SourceError, collect, prepare
@@ -29,12 +29,12 @@ EXIT_VIOLATIONS = 1
 EXIT_ERROR = 2
 
 
-class OutputFormat(ReprAsValue):
+class OutputFormat(StrEnum):
     TEXT = "text"
     JSON = "json"
 
 
-class FailOn(ReprAsValue):
+class FailOn(StrEnum):
     ERROR = "error"
     WARNING = "warning"
     INFO = "info"
@@ -46,23 +46,11 @@ class ScanArgs(argparse.Namespace):
     paths: Sequence[str] = ()
     diff: str | None = None
     config: Path = Path(".codejury.yml")
-    output_format: OutputFormat = OutputFormat.TEXT
-    triage: Backend | None = None
-    fail_on: FailOn = FailOn.ERROR
+    output_format: str = OutputFormat.TEXT.value
+    triage: str | None = None
+    fail_on: str = FailOn.ERROR.value
     no_cache: bool = False
     max_calls: int | None = None
-
-
-def _soft[E: StrEnum](enum: type[E]) -> Callable[[str], E | str]:
-    # argparse's own "invalid choice" message (built from `choices`) already names the
-    # allowed values, so an unmatched value is passed through for that check to reject
-    def parse(raw: str) -> E | str:
-        try:
-            return enum(raw)
-        except ValueError:
-            return raw
-
-    return parse
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,18 +71,18 @@ def build_parser() -> argparse.ArgumentParser:
     _ = scan_parser.add_argument(
         "--format",
         dest="output_format",
-        type=_soft(OutputFormat),
-        choices=list(OutputFormat),
-        default=OutputFormat.TEXT,
+        choices=[member.value for member in OutputFormat],
+        default=OutputFormat.TEXT.value,
     )
     _ = scan_parser.add_argument(
-        "--triage", type=_soft(Backend), choices=list(Backend), help="override triage.backend"
+        "--triage",
+        choices=[member.value for member in Backend],
+        help="override triage.backend",
     )
     _ = scan_parser.add_argument(
         "--fail-on",
-        type=_soft(FailOn),
-        choices=list(FailOn),
-        default=FailOn.ERROR,
+        choices=[member.value for member in FailOn],
+        default=FailOn.ERROR.value,
         help="lowest severity of a violation that makes the exit code 1",
     )
     _ = scan_parser.add_argument("--no-cache", action="store_true", help="ignore cached verdicts")
@@ -138,18 +126,19 @@ def scan(args: ScanArgs) -> int:
         skipped_sources=collected.skipped,
         errors=errors,
     )
-    _ = sys.stdout.write(_render(summary, triage, config.context, args.output_format))
+    output_format = OutputFormat(args.output_format)
+    _ = sys.stdout.write(_render(summary, triage, config.context, output_format))
     for error in errors:
         _ = sys.stderr.write(f"codejury: {error}\n")
     if errors:
         return EXIT_ERROR
-    return EXIT_VIOLATIONS if _blocking(findings, args.fail_on) else EXIT_OK
+    return EXIT_VIOLATIONS if _blocking(findings, FailOn(args.fail_on)) else EXIT_OK
 
 
 def _resolve_triage(triage: TriageConfig, args: ScanArgs) -> TriageConfig:
     resolved = replace(
         triage,
-        backend=args.triage or triage.backend,
+        backend=Backend(args.triage) if args.triage else triage.backend,
         max_calls=args.max_calls or triage.max_calls,
     )
     check_triage(resolved)
