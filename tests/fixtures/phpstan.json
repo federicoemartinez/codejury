@@ -1,0 +1,13 @@
+{
+  "totals": {"errors": 0, "file_errors": 2},
+  "files": {
+    "/repo/src/Handler.php": {
+      "errors": 2,
+      "messages": [
+        {"message": "Parameter $cmd has object type.", "line": 12, "ignorable": true, "identifier": "app.handlerScalars"},
+        {"message": "File-level problem.", "line": null, "ignorable": true}
+      ]
+    }
+  },
+  "errors": []
+}

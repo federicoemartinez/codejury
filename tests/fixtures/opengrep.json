@@ -1,0 +1,26 @@
+{
+  "version": "2.2.0",
+  "results": [
+    {
+      "check_id": "codejury.rules.no-silent-drop",
+      "path": "src/a.py",
+      "start": {"line": 2, "col": 12, "offset": 30},
+      "end": {"line": 4, "col": 43, "offset": 61},
+      "extra": {
+        "message": "Candidates or findings are filtered here",
+        "metadata": {"triage": "Is a candidate dropped silently?"},
+        "severity": "WARNING",
+        "lines": "..."
+      }
+    },
+    {
+      "check_id": "plain-rule",
+      "path": "src/b.py",
+      "start": {"line": 7, "col": 1, "offset": 0},
+      "end": {"line": 7, "col": 9, "offset": 8},
+      "extra": {"message": "no metadata", "metadata": {}, "severity": "ERROR"}
+    }
+  ],
+  "errors": [{"level": "warn", "type": "PartialParsing", "message": "ignored"}],
+  "paths": {"scanned": ["src/a.py", "src/b.py"]}
+}

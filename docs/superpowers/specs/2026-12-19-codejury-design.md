@@ -1,4 +1,4 @@
-# hybrid-check — Diseño v1
+# codejury — Diseño v1
 
 Fecha: 2026-12-19 · Estado: borrador para revisión
 
@@ -51,7 +51,7 @@ No hay confianza numérica: la autoevaluación de confianza de un LLM está mal 
 
 ## 3. Configuración
 
-Archivo `.hybrid-check.yml` en la raíz del repo. Las reglas opengrep viven en `.hybrid-check/rules/`.
+Archivo `.codejury.yml` en la raíz del repo. Las reglas opengrep viven en `.codejury/rules/`.
 
 ```yaml
 context: |                       # contexto global; va en el system prompt
@@ -60,7 +60,7 @@ context: |                       # contexto global; va en el system prompt
 
 sources:
   opengrep:
-    cmd: "opengrep scan --json --config .hybrid-check/rules {files}"
+    cmd: "opengrep scan --json --config .codejury/rules {files}"
     format: opengrep-json
   phpstan:
     cmd: "vendor/bin/phpstan analyse --error-format=json --no-progress {files}"
@@ -72,9 +72,9 @@ sources:
     include: ["*.py"]
   deptrac:                                          # reglas de capas en PHP
     cmd: "vendor/bin/deptrac analyse --formatter=json --no-progress"
-    format: ".hybrid-check/parsers.py:deptrac"      # parser custom
+    format: ".codejury/parsers.py:deptrac"      # parser custom
   layers:
-    python: ".hybrid-check/sources/layers.py:run"   # fuente completa en Python
+    python: ".codejury/sources/layers.py:run"   # fuente completa en Python
     options: { root: src }
 
 rules:
@@ -111,7 +111,7 @@ El motor solo conoce funciones. Toda fuente termina produciendo `list[dict]` con
 | 2 | YAML + parser Python `fn(stdout: str) -> list[dict]` | `format: "archivo.py:fn"` |
 | 3 | Fuente Python completa `fn(files: list[str], options: dict) -> list[dict]` | `python: "archivo.py:fn"` |
 
-Las referencias `archivo.py:fn` y `paquete.modulo:fn` se resuelven con `importlib`, así que un plugin publicado en PyPI funciona sin entry points. Los plugins **no importan `hybrid_check`**: el contrato es el schema, no nuestras clases.
+Las referencias `archivo.py:fn` y `paquete.modulo:fn` se resuelven con `importlib`, así que un plugin publicado en PyPI funciona sin entry points. Los plugins **no importan `codejury`**: el contrato es el schema, no nuestras clases.
 
 Parsers built-in de v1: `sarif`, `opengrep-json`, `phpstan-json`, `eslint-json`, `hc-json`.
 
@@ -150,10 +150,10 @@ Esto permite reutilizar configs existentes (un `phpstan.neon` con 200 tipos de e
 ## 5. Scope
 
 ```bash
-hybrid-check scan                                   # proyecto completo
-hybrid-check scan src/Billing src/Orders/X.php      # paths
-hybrid-check scan --diff origin/main                # MR
-hybrid-check scan src/Billing --diff origin/main    # MR ∩ paths
+codejury scan                                   # proyecto completo
+codejury scan src/Billing src/Orders/X.php      # paths
+codejury scan --diff origin/main                # MR
+codejury scan src/Billing --diff origin/main    # MR ∩ paths
 ```
 
 | Invocación | `{files}` se expande a | Filtro posterior sobre candidatos |
@@ -218,7 +218,7 @@ La opción `--triage` del CLI sobreescribe `triage.backend`.
 - **Clave (`key`)**: `sha256(backend + modelo, context, prompt de la regla, rango, código enviado en el batch)`. Incluye el código, así que una edición del archivo invalida la entrada. Es correcta por construcción.
 - Solo se guardan `violation | ok | uncertain`.
 - **Almacenamientos**, que se fusionan al leer:
-  - Archivo local `.hybrid-check/cache.json` (gitignored; en CI se persiste con el cache del pipeline).
+  - Archivo local `.codejury/cache.json` (gitignored; en CI se persiste con el cache del pipeline).
   - El estado del comentario sticky del MR (§9), si se usa `--comments`.
 - `--no-cache` ignora ambos al leer (pero escribe igual).
 
@@ -232,7 +232,7 @@ La opción `--triage` del CLI sobreescribe `triage.backend`.
 ## 8. Salida y exit codes
 
 ```bash
-hybrid-check scan [PATHS...] [--diff BASE] [--config PATH] [--triage BACKEND]
+codejury scan [PATHS...] [--diff BASE] [--config PATH] [--triage BACKEND]
                   [--format text|json] [--sarif PATH] [--codequality PATH]
                   [--comments] [--fail-on error|warning|info|never] [--no-cache] [--max-calls N]
 ```
@@ -261,7 +261,7 @@ Requiere `--diff`. El forge se detecta por variables de CI:
 
 1. **Comentario sticky** (uno por MR, se edita en cada corrida):
    - Resumen legible arriba, y los `ok`/`dismissed` con su motivo en un `<details>`.
-   - Estado oculto `<!-- hybrid-check-state {...} -->` con `{fp: {key, verdict, reason}}`; `reason` se trunca a 200 caracteres.
+   - Estado oculto `<!-- codejury-state {...} -->` con `{fp: {key, verdict, reason}}`; `reason` se trunca a 200 caracteres.
    - Si el estado excede el límite del forge (GitHub: 65 536 caracteres), se omiten primero los `ok` (se re-triagean en la próxima corrida).
 2. **Comentarios inline** solo para `violation` y `uncertain`, con el marcador `<!-- hc fp=... -->`.
    - Se anclan en la **primera línea cambiada dentro del rango** del candidato (GitHub rechaza comentarios fuera del diff).
@@ -278,7 +278,7 @@ Implementación: el módulo `state` es **lógica pura**. Recibe el estado previo
 ## 10. Modo agente
 
 ```bash
-hybrid-check scan --triage host --format json [PATHS...] [--diff BASE]
+codejury scan --triage host --format json [PATHS...] [--diff BASE]
 ```
 
 ```json
@@ -293,7 +293,7 @@ hybrid-check scan --triage host --format json [PATHS...] [--diff BASE]
 
 - El código **no se incluye**: el agente lee los archivos, y al hacerlo puede seguir llamadas a otros archivos. En este modo el triage agéntico sale gratis.
 - No hay comando para devolver veredictos. Localmente el agente le reporta al usuario; un agente como juez en CI es el backend `command`.
-- El paquete incluye `skills/hybrid-check/SKILL.md` (Claude Code) y un snippet equivalente para `AGENTS.md`. Cubren dos flujos:
+- El paquete incluye `skills/codejury/SKILL.md` (Claude Code) y un snippet equivalente para `AGENTS.md`. Cubren dos flujos:
   1. **Revisar**: correr el scan; leer y juzgar cada candidato contra su pregunta, explorando si hace falta; reportar las violaciones con motivo y fix propuesto, y listar los `uncertain`. No modificar código salvo que el usuario lo pida.
   2. **Escribir reglas**: a partir de un enunciado en lenguaje natural, escribir la regla opengrep con `metadata.triage`, correr `--triage none` para ver el recall, iterar el patrón y probar el prompt con casos.
 
@@ -330,12 +330,12 @@ hybrid-check scan --triage host --format json [PATHS...] [--diff BASE]
 
 ## 13. Arquitectura del código
 
-Layout `src/hybrid_check/`:
+Layout `src/codejury/`:
 
 | Módulo | Responsabilidad |
 |---|---|
 | `model.py` | dataclasses, validación de `hc-json`, fingerprint |
-| `config.py` | carga y validación de `.hybrid-check.yml` |
+| `config.py` | carga y validación de `.codejury.yml` |
 | `scope.py` | diff → rangos cambiados; resolución de paths y `include` |
 | `parsers.py` | parsers built-in (`PARSERS`): salida de cada herramienta → dicts `hc-json` |
 | `sources.py` | ejecución de comandos y plugins, carga de `archivo.py:fn` / `modulo:fn`, validación |
@@ -347,11 +347,11 @@ Layout `src/hybrid_check/`:
 
 Orden de capas (de base a tope): `model` → `parsers` → `config` → `scope` → `sources` → `triage` → `state` → `report`, `forge` → `cli`. Un módulo solo importa capas anteriores (lo verifica la regla dogfood `layering`). `config` también resuelve el join candidato→regla (§4.5), porque las reglas son config.
 
-Dependencias de runtime: `pyyaml`, `anthropic`. Python ≥ 3.12. Distribución: PyPI, `uvx hybrid-check`.
+Dependencias de runtime: `pyyaml`, `anthropic`. Python ≥ 3.12. Distribución: PyPI, `uvx codejury`.
 
 ## 14. Dogfooding
 
-El repo tiene su propio `.hybrid-check.yml`. Las reglas ejercitan los tres tipos de fuente:
+El repo tiene su propio `.codejury.yml`. Las reglas ejercitan los tres tipos de fuente:
 
 | Regla | Fuente | Heurística | Pregunta |
 |---|---|---|---|
@@ -391,7 +391,7 @@ El repo tiene su propio `.hybrid-check.yml`. Las reglas ejercitan los tres tipos
 | Workflows | `zizmor` | 0 |
 | Coverage | pytest + coverage por branches | 100%; lo excluido (`forge.py`, que es solo transporte HTTP) va en un único `omit`, sin `pragma: no cover` sueltos |
 | Mutation | `mutmut run` + chequeo de `mutants/mutmut-cicd-stats.json` | `killed / (total − skipped)` ≥ 85% |
-| Dogfood | `hybrid-check scan --diff` | 0 `violation` de severidad `error` |
+| Dogfood | `codejury scan --diff` | 0 `violation` de severidad `error` |
 
 Hosting: GitHub (repo público; minutos de Actions ilimitados para mutation testing; SARIF gratis). `uv.lock` versionado; en CI, `uv sync --locked`. El adaptador de GitLab se valida a mano contra un proyecto sandbox en gitlab.com, igual que el de GitHub contra un PR de prueba.
 
@@ -414,7 +414,7 @@ Cada fase deja `make check` en verde y algo usable:
 - Servidor MCP.
 - Entry points / autodescubrimiento de plugins.
 - Contexto por tree-sitter (función contenedora).
-- `hybrid-check init`.
+- `codejury init`.
 - Baseline para el modo completo.
 - Estadísticas de falsos positivos por regla (los datos ya quedan en el estado).
 - Bitbucket / Gitea.

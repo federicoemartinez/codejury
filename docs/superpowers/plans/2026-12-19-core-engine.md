@@ -1,14 +1,14 @@
-# hybrid-check core engine (plan 1 of 4) Implementation Plan
+# codejury core engine (plan 1 of 4) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A working `hybrid-check scan` that runs configured sources, normalizes their output into candidates, filters them by scope (paths / diff), attaches rules and reports them untriaged, with the full quality pipeline and dogfood rules from day one.
+**Goal:** A working `codejury scan` that runs configured sources, normalizes their output into candidates, filters them by scope (paths / diff), attaches rules and reports them untriaged, with the full quality pipeline and dogfood rules from day one.
 
-**Architecture:** Layered modules under `src/hybrid_check/` (model → parsers → config → scope → sources → cli; report sits under cli). Everything a source produces is a list of hc-json dicts validated in one place (`model.candidate_from_dict`). Triage, SARIF/Code Quality, MR comments, the agent skill and the eval are plans 2–4.
+**Architecture:** Layered modules under `src/codejury/` (model → parsers → config → scope → sources → cli; report sits under cli). Everything a source produces is a list of hc-json dicts validated in one place (`model.candidate_from_dict`). Triage, SARIF/Code Quality, MR comments, the agent skill and the eval are plans 2–4.
 
 **Tech Stack:** Python ≥ 3.12, uv (uv_build backend), PyYAML, pytest, coverage, ruff 0.17.8, basedpyright 1.40.2, mutmut 3.10.0, pip-audit 2.10.1, zizmor 1.33.1, gitleaks 8.30.1, opengrep 2.2.0, GitHub Actions.
 
-**Spec:** `docs/superpowers/specs/2026-12-19-hybrid-check-design.md`
+**Spec:** `docs/superpowers/specs/2026-12-19-codejury-design.md`
 
 ## Global Constraints
 
@@ -18,7 +18,7 @@
 - A tool's exit code never decides success; parse failure does (spec §4.4).
 - No candidate disappears silently: out-of-scope and prompt-less candidates are counted in the summary (spec §4.5).
 - Exit codes: `0` ok, `2` tool error (plan 2 adds `1` for blocking violations).
-- Gates: `ruff format --check`, `ruff check` with `select = ["ALL"]`, `basedpyright` in `recommended` mode, 100% branch coverage of `hybrid_check`, mutation score `killed / (total − skipped)` ≥ 85%, pip-audit, gitleaks, zizmor.
+- Gates: `ruff format --check`, `ruff check` with `select = ["ALL"]`, `basedpyright` in `recommended` mode, 100% branch coverage of `codejury`, mutation score `killed / (total − skipped)` ≥ 85%, pip-audit, gitleaks, zizmor.
 - basedpyright bans `Any`: wrap `json.loads`, `yaml.safe_load`, `runpy` results and `getattr` in `cast("object", ...)` and narrow with `isinstance` (verified: `x: object = json.loads(s)` fails the gate, `cast("object", json.loads(s))` passes).
 - Unused call results must be assigned to `_` (basedpyright `reportUnusedCallResult`).
 - Layering (lower may not import higher): model, parsers, config, scope, sources, triage, state, report/forge, cli.
@@ -36,10 +36,10 @@
 ### Task 1: Project skeleton and quality pipeline
 
 **Files:**
-- Create: `pyproject.toml`, `.python-version`, `.gitignore`, `README.md`, `Makefile`, `.github/workflows/ci.yml`, `scripts/check_mutation_score.py`, `src/hybrid_check/__init__.py`, `src/hybrid_check/cli.py`, `tests/test_cli.py`, `tests/test_check_mutation_score.py`
+- Create: `pyproject.toml`, `.python-version`, `.gitignore`, `README.md`, `Makefile`, `.github/workflows/ci.yml`, `scripts/check_mutation_score.py`, `src/codejury/__init__.py`, `src/codejury/cli.py`, `tests/test_cli.py`, `tests/test_check_mutation_score.py`
 
 **Interfaces:**
-- Produces: `hybrid_check.cli.main(argv: Sequence[str] | None = None) -> int`, `hybrid_check.cli.build_parser() -> argparse.ArgumentParser`; Make targets `check`, `mutation`, `dogfood`, `tools`.
+- Produces: `codejury.cli.main(argv: Sequence[str] | None = None) -> int`, `codejury.cli.build_parser() -> argparse.ArgumentParser`; Make targets `check`, `mutation`, `dogfood`, `tools`.
 
 - [ ] **Step 1: Initialize the repository and project files**
 
@@ -59,28 +59,28 @@ __pycache__/
 .coverage
 .tools/
 mutants/
-.hybrid-check/cache.json
+.codejury/cache.json
 ```
 
 `README.md`:
 ```markdown
-# hybrid-check
+# codejury
 
 Static heuristics find candidates; an LLM triages them against project-specific rules.
 
-Design: [docs/superpowers/specs/2026-12-19-hybrid-check-design.md](docs/superpowers/specs/2026-12-19-hybrid-check-design.md)
+Design: [docs/superpowers/specs/2026-12-19-codejury-design.md](docs/superpowers/specs/2026-12-19-codejury-design.md)
 
 ## Development
 
     make check      # format, lint, types, tests (100% branch coverage), audit, secrets, workflows
     make mutation   # mutation score >= 85%
-    make dogfood    # runs hybrid-check on itself (downloads pinned opengrep into .tools/)
+    make dogfood    # runs codejury on itself (downloads pinned opengrep into .tools/)
 ```
 
 `pyproject.toml`:
 ```toml
 [project]
-name = "hybrid-check"
+name = "codejury"
 version = "0.1.0"
 description = "Static heuristics find candidates; an LLM triages them against project rules."
 readme = "README.md"
@@ -88,7 +88,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.scripts]
-hybrid-check = "hybrid_check.cli:main"
+codejury = "codejury.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.9.9,<0.10.0"]
@@ -97,7 +97,7 @@ build-backend = "uv_build"
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-extend-exclude = [".hybrid-check/rules"]  # opengrep rule tests: deliberate violations
+extend-exclude = [".codejury/rules"]  # opengrep rule tests: deliberate violations
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -113,7 +113,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004", "INP001"]
 "scripts/**" = ["INP001"]
-".hybrid-check/scripts/**" = ["INP001"]
+".codejury/scripts/**" = ["INP001"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
@@ -121,8 +121,8 @@ max-complexity = 10
 [tool.basedpyright]
 typeCheckingMode = "recommended"
 pythonVersion = "3.12"
-include = ["src", "tests", "scripts", ".hybrid-check/scripts"]
-exclude = ["**/__pycache__", ".hybrid-check/rules"]
+include = ["src", "tests", "scripts", ".codejury/scripts"]
+exclude = ["**/__pycache__", ".codejury/rules"]
 extraPaths = ["tests"]
 
 [tool.pytest.ini_options]
@@ -131,7 +131,7 @@ addopts = ["--strict-markers", "-ra"]
 
 [tool.coverage.run]
 branch = true
-source = ["hybrid_check"]
+source = ["codejury"]
 
 [tool.coverage.report]
 fail_under = 100
@@ -147,7 +147,7 @@ pytest_add_cli_args_test_selection = ["tests/"]
 uv add --dev basedpyright==1.40.2 coverage mutmut==3.10.0 pytest ruff==0.17.8
 ```
 
-`src/hybrid_check/__init__.py`: empty file.
+`src/codejury/__init__.py`: empty file.
 
 - [ ] **Step 2: Write the failing CLI test**
 
@@ -155,25 +155,25 @@ uv add --dev basedpyright==1.40.2 coverage mutmut==3.10.0 pytest ruff==0.17.8
 ```python
 import pytest
 
-from hybrid_check.cli import main
+from codejury.cli import main
 
 
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         _ = main(["--version"])
     assert exit_info.value.code == 0
-    assert capsys.readouterr().out == "hybrid-check 0.1.0\n"
+    assert capsys.readouterr().out == "codejury 0.1.0\n"
 
 
 def test_no_arguments_does_nothing() -> None:
     assert main([]) == 0
 ```
 
-Run: `uv run pytest tests/test_cli.py -v` → FAIL (`ModuleNotFoundError: hybrid_check.cli`).
+Run: `uv run pytest tests/test_cli.py -v` → FAIL (`ModuleNotFoundError: codejury.cli`).
 
 - [ ] **Step 3: Implement the CLI stub**
 
-`src/hybrid_check/cli.py`:
+`src/codejury/cli.py`:
 ```python
 import argparse
 from collections.abc import Sequence
@@ -182,11 +182,11 @@ from importlib.metadata import version
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hybrid-check",
+        prog="codejury",
         description="Static heuristics find candidates; an LLM triages them against project rules.",
     )
     _ = parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {version('hybrid-check')}"
+        "--version", action="version", version=f"%(prog)s {version('codejury')}"
     )
     return parser
 
@@ -324,8 +324,8 @@ mutation:
 	uv run python scripts/check_mutation_score.py mutants/mutmut-cicd-stats.json 85
 
 dogfood: $(TOOLS)/opengrep
-	opengrep test .hybrid-check/rules
-	uv run hybrid-check scan
+	opengrep test .codejury/rules
+	uv run codejury scan
 ```
 
 (`dogfood` becomes runnable in Task 9; `mutation` in Task 2, once there is code to mutate.)
@@ -388,7 +388,7 @@ git commit -m "Add project skeleton and quality pipeline"
 ### Task 2: Candidate model and hc-json validation
 
 **Files:**
-- Create: `src/hybrid_check/model.py`, `tests/test_model.py`
+- Create: `src/codejury/model.py`, `tests/test_model.py`
 
 **Interfaces:**
 - Produces:
@@ -410,7 +410,7 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_check.model import (
+from codejury.model import (
     Candidate,
     CandidateError,
     candidate_from_dict,
@@ -503,7 +503,7 @@ Run: `uv run pytest tests/test_model.py -v` → FAIL (module missing).
 
 - [ ] **Step 2: Implement**
 
-`src/hybrid_check/model.py`:
+`src/codejury/model.py`:
 ```python
 from dataclasses import dataclass
 from pathlib import Path
@@ -633,7 +633,7 @@ git commit -m "Add candidate model and hc-json validation"
 ### Task 3: Built-in parsers
 
 **Files:**
-- Create: `src/hybrid_check/parsers.py`, `tests/test_parsers.py`, `tests/fixtures/opengrep.json`, `tests/fixtures/opengrep-invalid-rule.json`, `tests/fixtures/ruff.sarif`, `tests/fixtures/phpstan.json`, `tests/fixtures/phpstan-clean.json`, `tests/fixtures/eslint.json`
+- Create: `src/codejury/parsers.py`, `tests/test_parsers.py`, `tests/fixtures/opengrep.json`, `tests/fixtures/opengrep-invalid-rule.json`, `tests/fixtures/ruff.sarif`, `tests/fixtures/phpstan.json`, `tests/fixtures/phpstan-clean.json`, `tests/fixtures/eslint.json`
 
 **Interfaces:**
 - Produces: `type Parser = Callable[[str], object]`; `PARSERS: dict[str, Parser]` with keys `hc-json`, `opengrep-json`, `sarif`, `phpstan-json`, `eslint-json`. Each parser returns hc-json shaped dicts with raw paths (normalization happens in `model.candidate_from_dict`) and raises `ValueError`/`TypeError`/`KeyError` on unexpected input.
@@ -646,7 +646,7 @@ git commit -m "Add candidate model and hc-json validation"
   "version": "2.2.0",
   "results": [
     {
-      "check_id": "hybrid-check.rules.no-silent-drop",
+      "check_id": "codejury.rules.no-silent-drop",
       "path": "src/a.py",
       "start": {"line": 2, "col": 12, "offset": 30},
       "end": {"line": 4, "col": 43, "offset": 61},
@@ -762,7 +762,7 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_check.parsers import PARSERS
+from codejury.parsers import PARSERS
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -904,7 +904,7 @@ Run: `uv run pytest tests/test_parsers.py -v` → FAIL (module missing).
 
 - [ ] **Step 3: Implement**
 
-`src/hybrid_check/parsers.py`:
+`src/codejury/parsers.py`:
 ```python
 import json
 from collections.abc import Callable
@@ -946,7 +946,7 @@ def parse_opengrep(stdout: str) -> list[Record]:
         result = _object(item, "result")
         extra = _object(result.get("extra", {}), "extra")
         record: Record = {
-            # opengrep prefixes ids with the rule file's directory: "hybrid-check.rules.<id>"
+            # opengrep prefixes ids with the rule file's directory: "codejury.rules.<id>"
             "rule_id": _string(result.get("check_id"), "check_id").rsplit(".", 1)[-1],
             "path": result.get("path"),
             "start_line": _object(result.get("start"), "start").get("line"),
@@ -1088,7 +1088,7 @@ git commit -m "Add built-in parsers for opengrep, SARIF, phpstan, eslint and hc-
 ### Task 4: Configuration and rule matching
 
 **Files:**
-- Create: `src/hybrid_check/config.py`, `tests/test_config.py`
+- Create: `src/codejury/config.py`, `tests/test_config.py`
 - Modify: `pyproject.toml` (runtime dependency)
 
 **Interfaces:**
@@ -1117,7 +1117,7 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_check.config import (
+from codejury.config import (
     Config,
     ConfigError,
     RuleConfig,
@@ -1125,14 +1125,14 @@ from hybrid_check.config import (
     apply_rules,
     load_config,
 )
-from hybrid_check.model import Candidate, Finding
+from codejury.model import Candidate, Finding
 
 VALID = """
 context: |
   Hexagonal architecture.
 sources:
   opengrep:
-    cmd: "opengrep scan --json --config '.hybrid-check/rules' {files}"
+    cmd: "opengrep scan --json --config '.codejury/rules' {files}"
     format: opengrep-json
     include: ["*.php"]
   layers:
@@ -1150,7 +1150,7 @@ rules:
 
 
 def write(tmp_path: Path, text: str) -> Path:
-    path = tmp_path / ".hybrid-check.yml"
+    path = tmp_path / ".codejury.yml"
     _ = path.write_text(text, encoding="utf-8")
     return path
 
@@ -1162,7 +1162,7 @@ def test_valid_config(tmp_path: Path) -> None:
         sources=(
             SourceConfig(
                 name="opengrep",
-                cmd=("opengrep", "scan", "--json", "--config", ".hybrid-check/rules", "{files}"),
+                cmd=("opengrep", "scan", "--json", "--config", ".codejury/rules", "{files}"),
                 parser="opengrep-json",
                 include=("*.php",),
             ),
@@ -1299,7 +1299,7 @@ Run: `uv run pytest tests/test_config.py -v` → FAIL (module missing).
 
 - [ ] **Step 3: Implement**
 
-`src/hybrid_check/config.py`:
+`src/codejury/config.py`:
 ```python
 import shlex
 from collections import Counter
@@ -1309,7 +1309,7 @@ from typing import cast
 
 import yaml
 
-from hybrid_check.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
+from codejury.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
 
 FILES_TOKEN = "{files}"
 _TOP_KEYS = frozenset({"context", "sources", "rules"})
@@ -1557,7 +1557,7 @@ git commit -m "Add configuration loading and rule matching"
 ### Task 5: Scope (paths and diff)
 
 **Files:**
-- Create: `src/hybrid_check/scope.py`, `tests/gitrepo.py`, `tests/conftest.py`, `tests/test_scope.py`
+- Create: `src/codejury/scope.py`, `tests/gitrepo.py`, `tests/conftest.py`, `tests/test_scope.py`
 
 **Interfaces:**
 - Consumes: `model.Candidate`.
@@ -1623,8 +1623,8 @@ from pathlib import Path
 import pytest
 from gitrepo import commit
 
-from hybrid_check.model import Candidate
-from hybrid_check.scope import (
+from codejury.model import Candidate
+from codejury.scope import (
     Scope,
     ScopeError,
     changed_lines,
@@ -1748,7 +1748,7 @@ Run: `uv run pytest tests/test_scope.py -v` → FAIL (module missing).
 
 - [ ] **Step 3: Implement**
 
-`src/hybrid_check/scope.py`:
+`src/codejury/scope.py`:
 ```python
 import re
 import subprocess
@@ -1757,7 +1757,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import cast
 
-from hybrid_check.model import Candidate
+from codejury.model import Candidate
 
 type LineRanges = dict[str, list[tuple[int, int]]]
 
@@ -1915,7 +1915,7 @@ git commit -m "Add scope resolution for paths and diffs"
 ### Task 6: Running sources
 
 **Files:**
-- Create: `src/hybrid_check/sources.py`, `tests/test_sources.py`
+- Create: `src/codejury/sources.py`, `tests/test_sources.py`
 
 **Interfaces:**
 - Consumes: `config.Config`, `config.SourceConfig`, `config.FILES_TOKEN`, `parsers.PARSERS`, `model.candidate_from_dict`, `model.CandidateError`, `scope.Scope`, `scope.files_for`.
@@ -1938,10 +1938,10 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_check.config import Config, SourceConfig
-from hybrid_check.model import Candidate
-from hybrid_check.scope import Scope
-from hybrid_check.sources import SourceError, collect, expand, prepare
+from codejury.config import Config, SourceConfig
+from codejury.model import Candidate
+from codejury.scope import Scope
+from codejury.sources import SourceError, collect, expand, prepare
 
 
 def config(root: Path, *sources: SourceConfig) -> Config:
@@ -2103,7 +2103,7 @@ Run: `uv run pytest tests/test_sources.py -v` → FAIL (module missing).
 
 - [ ] **Step 2: Implement**
 
-`src/hybrid_check/sources.py`:
+`src/codejury/sources.py`:
 ```python
 import importlib
 import runpy
@@ -2113,10 +2113,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from hybrid_check.config import FILES_TOKEN, Config, SourceConfig
-from hybrid_check.model import Candidate, CandidateError, candidate_from_dict
-from hybrid_check.parsers import PARSERS
-from hybrid_check.scope import Scope, files_for
+from codejury.config import FILES_TOKEN, Config, SourceConfig
+from codejury.model import Candidate, CandidateError, candidate_from_dict
+from codejury.parsers import PARSERS
+from codejury.scope import Scope, files_for
 
 _STDERR_LINES = 5
 
@@ -2263,7 +2263,7 @@ git commit -m "Run command and Python sources into validated candidates"
 ### Task 7: Text and JSON reports
 
 **Files:**
-- Create: `src/hybrid_check/report.py`, `tests/test_report.py`
+- Create: `src/codejury/report.py`, `tests/test_report.py`
 
 **Interfaces:**
 - Consumes: `model.Finding`, `model.STATUSES`.
@@ -2278,8 +2278,8 @@ git commit -m "Run command and Python sources into validated candidates"
 import json
 from collections import Counter
 
-from hybrid_check.model import Candidate, Finding, Status
-from hybrid_check.report import Summary, render_json, render_text
+from codejury.model import Candidate, Finding, Status
+from codejury.report import Summary, render_json, render_text
 
 
 def finding(path: str, line: int, status: Status) -> Finding:
@@ -2357,13 +2357,13 @@ Run: `uv run pytest tests/test_report.py -v` → FAIL (module missing).
 
 - [ ] **Step 2: Implement**
 
-`src/hybrid_check/report.py`:
+`src/codejury/report.py`:
 ```python
 import json
 from collections import Counter
 from dataclasses import dataclass
 
-from hybrid_check.model import STATUSES, Finding
+from codejury.model import STATUSES, Finding
 
 
 @dataclass(frozen=True)
@@ -2461,11 +2461,11 @@ git commit -m "Add text and JSON reports"
 ### Task 8: `scan` command
 
 **Files:**
-- Modify: `src/hybrid_check/cli.py`, `tests/test_cli.py`
+- Modify: `src/codejury/cli.py`, `tests/test_cli.py`
 
 **Interfaces:**
 - Consumes: `config.load_config`, `config.apply_rules`, `config.ConfigError`, `scope.*`, `sources.prepare`, `sources.collect`, `sources.SourceError`, `report.*`.
-- Produces: `hybrid-check scan [PATHS...] [--diff BASE] [--config PATH] [--format text|json]`; exit `0`, or `2` on config/scope errors (nothing printed to stdout) and on source errors (report still printed).
+- Produces: `codejury scan [PATHS...] [--diff BASE] [--config PATH] [--format text|json]`; exit `0`, or `2` on config/scope errors (nothing printed to stdout) and on source errors (report still printed).
 
 - [ ] **Step 1: Replace the CLI tests**
 
@@ -2479,7 +2479,7 @@ from pathlib import Path
 import pytest
 from gitrepo import commit
 
-from hybrid_check.cli import main
+from codejury.cli import main
 
 TOOL = """\
 import json
@@ -2498,14 +2498,14 @@ def project(repo: Path, extra_source: str = "") -> str:
         f"  fake: {{cmd: '{shlex.quote(sys.executable)} tool.py {{files}}', format: hc-json}}\n"
         f"{extra_source}"
     )
-    return commit(repo, {".hybrid-check.yml": config, "a.py": "1\n2\n3\n4\n5\n"})
+    return commit(repo, {".codejury.yml": config, "a.py": "1\n2\n3\n4\n5\n"})
 
 
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exit_info:
         _ = main(["--version"])
     assert exit_info.value.code == 0
-    assert capsys.readouterr().out == "hybrid-check 0.1.0\n"
+    assert capsys.readouterr().out == "codejury 0.1.0\n"
 
 
 def test_scan_whole_project_as_text(
@@ -2549,21 +2549,21 @@ def test_source_error_still_reports(
     assert main(["scan"]) == 2
     captured = capsys.readouterr()
     assert "2 findings" in captured.out
-    assert captured.err.startswith("hybrid-check: broken: cannot run no-such-tool-xyz")
+    assert captured.err.startswith("codejury: broken: cannot run no-such-tool-xyz")
 
 
 def test_config_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["scan", "--config", str(tmp_path / "nope.yml")]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.startswith("hybrid-check: cannot read config")
+    assert captured.err.startswith("codejury: cannot read config")
 ```
 
 Run: `uv run pytest tests/test_cli.py -v` → FAIL (no `scan` command).
 
 - [ ] **Step 2: Implement**
 
-`src/hybrid_check/cli.py`:
+`src/codejury/cli.py`:
 ```python
 import argparse
 import sys
@@ -2571,10 +2571,10 @@ from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
 
-from hybrid_check.config import ConfigError, apply_rules, load_config
-from hybrid_check.report import Summary, render_json, render_text
-from hybrid_check.scope import Scope, ScopeError, changed_lines, in_scope, resolve_paths
-from hybrid_check.sources import SourceError, collect, prepare
+from codejury.config import ConfigError, apply_rules, load_config
+from codejury.report import Summary, render_json, render_text
+from codejury.scope import Scope, ScopeError, changed_lines, in_scope, resolve_paths
+from codejury.sources import SourceError, collect, prepare
 
 EXIT_OK = 0
 EXIT_ERROR = 2
@@ -2584,17 +2584,17 @@ class ScanArgs(argparse.Namespace):
     command: str = ""
     paths: Sequence[str] = ()
     diff: str | None = None
-    config: Path = Path(".hybrid-check.yml")
+    config: Path = Path(".codejury.yml")
     output_format: str = "text"
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hybrid-check",
+        prog="codejury",
         description="Static heuristics find candidates; an LLM triages them against project rules.",
     )
     _ = parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {version('hybrid-check')}"
+        "--version", action="version", version=f"%(prog)s {version('codejury')}"
     )
     commands = parser.add_subparsers(dest="command", required=True)
     scan_parser = commands.add_parser("scan", help="run the sources and report findings")
@@ -2602,7 +2602,7 @@ def build_parser() -> argparse.ArgumentParser:
     _ = scan_parser.add_argument(
         "--diff", metavar="BASE", help="only lines changed since the merge-base with BASE"
     )
-    _ = scan_parser.add_argument("--config", type=Path, default=Path(".hybrid-check.yml"))
+    _ = scan_parser.add_argument("--config", type=Path, default=Path(".codejury.yml"))
     _ = scan_parser.add_argument(
         "--format", dest="output_format", choices=("text", "json"), default="text"
     )
@@ -2614,7 +2614,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return scan(args)
     except (ConfigError, ScopeError, SourceError) as exc:
-        _ = sys.stderr.write(f"hybrid-check: {exc}\n")
+        _ = sys.stderr.write(f"codejury: {exc}\n")
         return EXIT_ERROR
 
 
@@ -2637,7 +2637,7 @@ def scan(args: ScanArgs) -> int:
     render = render_json if args.output_format == "json" else render_text
     _ = sys.stdout.write(render(summary))
     for error in collected.errors:
-        _ = sys.stderr.write(f"hybrid-check: {error}\n")
+        _ = sys.stderr.write(f"codejury: {error}\n")
     return EXIT_ERROR if collected.errors else EXIT_OK
 ```
 
@@ -2657,7 +2657,7 @@ git commit -m "Add scan command"
 ### Task 9: Dogfood rules
 
 **Files:**
-- Create: `.hybrid-check.yml`, `.semgrepignore`, `.hybrid-check/rules/{no-silent-drop,shell-injection,exit-code-as-failure,forge-logic-vs-transport}.{yml,py}`, `.hybrid-check/scripts/layering.py`, `tests/test_layering.py`
+- Create: `.codejury.yml`, `.semgrepignore`, `.codejury/rules/{no-silent-drop,shell-injection,exit-code-as-failure,forge-logic-vs-transport}.{yml,py}`, `.codejury/scripts/layering.py`, `tests/test_layering.py`
 
 **Interfaces:**
 - Consumes: the `scan` command; `opengrep` from `.tools/` (Make adds it to `PATH`).
@@ -2667,7 +2667,7 @@ git commit -m "Add scan command"
 
 Rules and tests below were validated with `opengrep test` (2.2.0). Each `.py` next to a rule marks expected matches with `# ruleid:` and non-matches with `# ok:`.
 
-`.hybrid-check/rules/no-silent-drop.yml`:
+`.codejury/rules/no-silent-drop.yml`:
 ```yaml
 rules:
   - id: no-silent-drop
@@ -2693,7 +2693,7 @@ rules:
           regex: (?i).*(candidate|finding).*
 ```
 
-`.hybrid-check/rules/no-silent-drop.py`:
+`.codejury/rules/no-silent-drop.py`:
 ```python
 def a(candidates):
     # ruleid: no-silent-drop
@@ -2718,7 +2718,7 @@ def d(items):
     return [i for i in items if i]
 ```
 
-`.hybrid-check/rules/shell-injection.yml`:
+`.codejury/rules/shell-injection.yml`:
 ```yaml
 rules:
   - id: shell-injection
@@ -2739,7 +2739,7 @@ rules:
       - pattern: os.system(...)
 ```
 
-`.hybrid-check/rules/shell-injection.py`:
+`.codejury/rules/shell-injection.py`:
 ```python
 import os
 import subprocess
@@ -2763,7 +2763,7 @@ def good(argv):
     subprocess.run(argv, capture_output=True, check=False)
 ```
 
-`.hybrid-check/rules/exit-code-as-failure.yml`:
+`.codejury/rules/exit-code-as-failure.yml`:
 ```yaml
 rules:
   - id: exit-code-as-failure
@@ -2783,7 +2783,7 @@ rules:
       - pattern: subprocess.check_call(...)
 ```
 
-`.hybrid-check/rules/exit-code-as-failure.py`:
+`.codejury/rules/exit-code-as-failure.py`:
 ```python
 import subprocess
 
@@ -2799,7 +2799,7 @@ def a(argv):
     return subprocess.run(argv, capture_output=True, check=False).stdout
 ```
 
-`.hybrid-check/rules/forge-logic-vs-transport.yml`:
+`.codejury/rules/forge-logic-vs-transport.yml`:
 ```yaml
 rules:
   - id: forge-logic-vs-transport
@@ -2816,7 +2816,7 @@ rules:
       - pattern: $M.urlopen(...)
 ```
 
-`.hybrid-check/rules/forge-logic-vs-transport.py`:
+`.codejury/rules/forge-logic-vs-transport.py`:
 ```python
 import urllib.request
 from urllib.request import urlopen
@@ -2834,12 +2834,12 @@ def b(req):
 
 `.semgrepignore` (opengrep only reads it when walking directories; explicit `{files}` are restricted by `include` instead):
 ```
-.hybrid-check/rules/
+.codejury/rules/
 tests/
 scripts/
 ```
 
-Run: `make .tools/opengrep && .tools/opengrep test .hybrid-check/rules`
+Run: `make .tools/opengrep && .tools/opengrep test .codejury/rules`
 Expected: `4/4: ✓ All tests passed`.
 
 - [ ] **Step 2: Layering script, test first**
@@ -2851,7 +2851,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCRIPT = Path(__file__).parents[1] / ".hybrid-check" / "scripts" / "layering.py"
+SCRIPT = Path(__file__).parents[1] / ".codejury" / "scripts" / "layering.py"
 
 
 def scan(tmp_path: Path, files: dict[str, str]) -> object:
@@ -2867,10 +2867,10 @@ def test_reports_imports_of_same_or_higher_layers(tmp_path: Path) -> None:
     candidates = scan(
         tmp_path,
         {
-            "model.py": "import json\nfrom hybrid_check.cli import main\n",
-            "config.py": "from hybrid_check.model import Candidate\nimport hybrid_check.parsers\n",
-            "scope.py": "from hybrid_check import sources, model\n",
-            "notes.py": "from hybrid_check.cli import main\n",
+            "model.py": "import json\nfrom codejury.cli import main\n",
+            "config.py": "from codejury.model import Candidate\nimport codejury.parsers\n",
+            "scope.py": "from codejury import sources, model\n",
+            "notes.py": "from codejury.cli import main\n",
         },
     )
     assert isinstance(candidates, list)
@@ -2883,7 +2883,7 @@ def test_reports_imports_of_same_or_higher_layers(tmp_path: Path) -> None:
 
 
 def test_same_layer_counts(tmp_path: Path) -> None:
-    candidates = scan(tmp_path, {"report.py": "from hybrid_check.forge import post\n"})
+    candidates = scan(tmp_path, {"report.py": "from codejury.forge import post\n"})
     assert candidates == [
         {
             "rule_id": "layering",
@@ -2898,14 +2898,14 @@ def test_same_layer_counts(tmp_path: Path) -> None:
 
 Run: `uv run pytest tests/test_layering.py -v` → FAIL (script missing).
 
-`.hybrid-check/scripts/layering.py`:
+`.codejury/scripts/layering.py`:
 ```python
 import ast
 import json
 import sys
 from pathlib import Path
 
-PACKAGE = Path("src/hybrid_check")
+PACKAGE = Path("src/codejury")
 LAYERS = {
     "model": 0,
     "parsers": 1,
@@ -2928,15 +2928,15 @@ PROMPT = (
 def imports(tree: ast.Module) -> list[tuple[str, int]]:
     found: list[tuple[str, int]] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "hybrid_check":
+        if isinstance(node, ast.ImportFrom) and node.module == "codejury":
             found.extend((alias.name, node.lineno) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("hybrid_check."):
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("codejury."):
             found.append(((node.module or "").split(".")[1], node.lineno))
         elif isinstance(node, ast.Import):
             found.extend(
                 (alias.name.split(".")[1], node.lineno)
                 for alias in node.names
-                if alias.name.startswith("hybrid_check.")
+                if alias.name.startswith("codejury.")
             )
     return found
 
@@ -2969,10 +2969,10 @@ Run: `uv run pytest tests/test_layering.py -v` → PASS.
 
 - [ ] **Step 3: Project config**
 
-`.hybrid-check.yml`:
+`.codejury.yml`:
 ```yaml
 context: |
-  hybrid-check is a Python CLI. It runs static analysis tools ("sources"), normalizes
+  codejury is a Python CLI. It runs static analysis tools ("sources"), normalizes
   their output into candidates and asks an LLM to triage each candidate against the
   question of its rule. Stages: run sources, parse, filter by scope, attach rules,
   triage, report. Layers, bottom to top: model, parsers, config, scope, sources,
@@ -2980,7 +2980,7 @@ context: |
 
 sources:
   opengrep:
-    cmd: "opengrep scan --json --quiet --config .hybrid-check/rules {files}"
+    cmd: "opengrep scan --json --quiet --config .codejury/rules {files}"
     format: opengrep-json
     include: ["src/*.py"]
   complexity:
@@ -2991,7 +2991,7 @@ sources:
     format: sarif
     include: ["src/*.py"]
   layering:
-    cmd: "python .hybrid-check/scripts/layering.py {files}"
+    cmd: "python .codejury/scripts/layering.py {files}"
     format: hc-json
     include: ["src/*.py"]
 
@@ -3009,9 +3009,9 @@ rules:
 
 Run: `make dogfood`
 Expected: rule tests pass, then a report listing untriaged candidates. At least these (they are the intended triage examples; an LLM should judge them `ok`):
-- `src/hybrid_check/config.py` `opengrep/no-silent-drop` on the `continue` in `apply_rules` (the drop is counted).
-- `src/hybrid_check/cli.py` `opengrep/no-silent-drop` on the in-scope comprehension (counted as `out_of_scope`).
-- `src/hybrid_check/scope.py` `opengrep/exit-code-as-failure` on `result.returncode` (git, not an analysis tool).
+- `src/codejury/config.py` `opengrep/no-silent-drop` on the `continue` in `apply_rules` (the drop is counted).
+- `src/codejury/cli.py` `opengrep/no-silent-drop` on the in-scope comprehension (counted as `out_of_scope`).
+- `src/codejury/scope.py` `opengrep/exit-code-as-failure` on `result.returncode` (git, not an analysis tool).
 
 The summary line must show no source errors and the command must exit 0.
 

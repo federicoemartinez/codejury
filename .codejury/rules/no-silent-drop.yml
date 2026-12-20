@@ -1,0 +1,24 @@
+rules:
+  - id: no-silent-drop
+    languages: [python]
+    paths:
+      include: ["/src/"]
+    severity: WARNING
+    message: Candidates or findings are filtered here
+    metadata:
+      triage: >-
+        Does this code discard a candidate or finding without marking it as
+        untriaged or counting it in the run summary? Filtering is fine when the
+        removed items stay accounted for (a dropped counter, a list that is reported).
+    patterns:
+      - pattern-either:
+          - pattern: "[$E for $X in $COLL if $COND]"
+          - pattern: filter($F, $COLL)
+          - patterns:
+              - pattern-inside: |
+                  for $X in $COLL:
+                      ...
+              - pattern: continue
+      - metavariable-regex:
+          metavariable: $COLL
+          regex: (?i).*(candidate|finding).*

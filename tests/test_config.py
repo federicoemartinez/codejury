@@ -1,0 +1,251 @@
+import re
+from pathlib import Path
+
+import pytest
+
+from codejury.config import (
+    Config,
+    ConfigError,
+    RuleConfig,
+    SourceConfig,
+    apply_rules,
+    load_config,
+)
+from codejury.model import Candidate, Finding
+
+VALID = """
+context: |
+  Hexagonal architecture.
+sources:
+  opengrep:
+    cmd: "opengrep scan --json --config '.codejury/rules' {files}"
+    format: opengrep-json
+    include: ["*.php"]
+  layers:
+    python: "checks/layers.py:run"
+    include: ["src/*.py"]
+    options: {root: src}
+  bare:
+    python: "checks/bare.py:run"
+rules:
+  no-query-in-loop:
+    match: {source: opengrep, id: query-in-loop}
+    prompt: "Is it a real query?"
+  strict:
+    match: {source: layers, id: layering}
+    severity: error
+    prompt: "Wrong layer?"
+"""
+
+
+def write(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / ".codejury.yml"
+    _ = path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_valid_config(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, VALID)) == Config(
+        root=tmp_path.resolve(),
+        context="Hexagonal architecture.\n",
+        sources=(
+            SourceConfig(
+                name="opengrep",
+                cmd=("opengrep", "scan", "--json", "--config", ".codejury/rules", "{files}"),
+                parser="opengrep-json",
+                include=("*.php",),
+            ),
+            SourceConfig(
+                name="layers",
+                python="checks/layers.py:run",
+                include=("src/*.py",),
+                options={"root": "src"},
+            ),
+            SourceConfig(name="bare", python="checks/bare.py:run"),
+        ),
+        rules=(
+            RuleConfig(
+                rule_id="no-query-in-loop",
+                source="opengrep",
+                match_id="query-in-loop",
+                prompt="Is it a real query?",
+                severity="warning",
+            ),
+            RuleConfig(
+                rule_id="strict",
+                source="layers",
+                match_id="layering",
+                prompt="Wrong layer?",
+                severity="error",
+            ),
+        ),
+    )
+
+
+def test_minimal_config(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, "sources: {t: {cmd: x, format: sarif}}"))
+    assert (config.context, config.rules) == ("", ())
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        (
+            "sources:\n  lint: {cmd: x, format: sarif}\n  lint: {cmd: y, format: sarif}\n",
+            "line 3: duplicate key 'lint'",
+        ),
+        ("sources: {t: {cmd: x, format: sarif}}\nsources: {}\n", "line 2: duplicate key 'sources'"),
+        ("sources: {t: {cmd: x, format: sarif, include: [{a: 1, a: 2}]}}", "duplicate key 'a'"),
+    ],
+)
+def test_duplicate_keys_are_rejected(tmp_path: Path, text: str, error: str) -> None:
+    with pytest.raises(ConfigError, match=re.escape(error)):
+        _ = load_config(write(tmp_path, text))
+
+
+def test_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="cannot read config"):
+        _ = load_config(tmp_path / "missing.yml")
+
+
+@pytest.mark.parametrize("text", ["sources: [unclosed", "sources: {[a]: 1}"])
+def test_invalid_yaml(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError, match="invalid YAML"):
+        _ = load_config(write(tmp_path, text))
+
+
+SOURCE = "sources:\n  t:\n    "
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("", "config: required"),
+        ("- a", "config: expected a mapping"),
+        ("sources: {}", "sources: define at least one source"),
+        (
+            "b: 1\na: 1\nsources: {}",
+            "config: unknown key(s) a, b; allowed: context, rules, sources",
+        ),
+        ("sources: {t: 3}", "sources.t: expected a mapping"),
+        (SOURCE + "{cmd: x, format: ''}", "sources.t.format: must not be empty"),
+        (SOURCE + "{cmd: x, format: sarif}\nrules: 3", "rules: expected a mapping"),
+        (SOURCE + "{cmd: x, format: sarif}\nrules: {r: 3}", "rules.r: expected a mapping"),
+        ("context: 3\n" + SOURCE + "{cmd: x, format: sarif}", "context: expected a string"),
+        ("sources: {1: {cmd: x, format: sarif}}", "sources: keys must be strings, got 1"),
+        (SOURCE + "{cmd: x, python: 'a.py:f'}", "sources.t: set exactly one of 'cmd' or 'python'"),
+        (SOURCE + "{format: sarif}", "sources.t: set exactly one of 'cmd' or 'python'"),
+        (SOURCE + "{cmd: x, format: sarif, typo: 1}", "sources.t: unknown key(s) typo"),
+        (SOURCE + "{cmd: x}", "sources.t.format: required with 'cmd'"),
+        (
+            SOURCE + "{cmd: 'x --f={files}', format: sarif}",
+            "sources.t.cmd: {files} must be a separate argument, found in '--f={files}'",
+        ),
+        (SOURCE + "{cmd: 'x \"open', format: sarif}", "sources.t.cmd: No closing quotation"),
+        (SOURCE + "{cmd: '  ', format: sarif}", "sources.t.cmd: must not be empty"),
+        (SOURCE + "{cmd: [x], format: sarif}", "sources.t.cmd: expected a string"),
+        (SOURCE + "{cmd: x, format: sarif, include: '*.py'}", "sources.t.include: expected a list"),
+        (
+            SOURCE + "{cmd: x, format: sarif, include: [3]}",
+            "sources.t.include[0]: expected a string",
+        ),
+        (
+            SOURCE + "{cmd: x, format: sarif, options: {}}",
+            "sources.t.options: only allowed with 'python'",
+        ),
+        (SOURCE + "{python: ''}", "sources.t.python: must not be empty"),
+        (SOURCE + "{python: nofunction}", "sources.t.python: expected 'path/to/file.py:function'"),
+        (SOURCE + "{python: 'a.py:'}", "sources.t.python: expected 'path/to/file.py:function'"),
+        (SOURCE + "{python: ':f'}", "sources.t.python: expected 'path/to/file.py:function'"),
+        (
+            SOURCE + "{python: 'a.py:f', format: sarif}",
+            "sources.t.format: not allowed with 'python'",
+        ),
+        (SOURCE + "{python: 'a.py:f', options: [1]}", "sources.t.options: expected a mapping"),
+    ],
+)
+def test_invalid_sources(tmp_path: Path, text: str, error: str) -> None:
+    with pytest.raises(ConfigError, match=f"^{re.escape(error)}"):
+        _ = load_config(write(tmp_path, text))
+
+
+RULES = SOURCE + "{cmd: x, format: sarif}\nrules:\n  r:\n    "
+MATCH = "{match: {source: t, id: x}, "
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        (RULES + "{prompt: q}", "rules.r.match: required"),
+        (
+            RULES + "{match: {source: t, id: x, extra: 1}, prompt: q}",
+            "rules.r.match: unknown key(s) extra",
+        ),
+        (
+            (
+                "sources: {t: {cmd: x, format: sarif}, u: {cmd: y, format: sarif}}\n"
+                "rules: {r: {match: {source: nope, id: x}, prompt: q}}"
+            ),
+            "rules.r.match.source: unknown source 'nope'; defined: t, u",
+        ),
+        (RULES + "{match: {source: t, id: ''}, prompt: q}", "rules.r.match.id: must not be empty"),
+        (RULES + "{match: {source: t}, prompt: q}", "rules.r.match.id: required"),
+        (RULES + "{match: {source: '', id: x}, prompt: q}", "rules.r.match.source: must not be"),
+        (RULES + MATCH + "prompt: q, severity: ''}", "rules.r.severity: must not be empty"),
+        (RULES + "{match: {source: t, id: x}}", "rules.r.prompt: required"),
+        (RULES + MATCH + "prompt: ' '}", "rules.r.prompt: must not be empty"),
+        (
+            RULES + MATCH + "prompt: q, severity: fatal}",
+            "rules.r.severity: expected one of error, warning, info, got 'fatal'",
+        ),
+        (RULES + MATCH + "prompt: q, sev: error}", "rules.r: unknown key(s) sev"),
+        (
+            RULES + MATCH + "prompt: q}\n  r2:\n    " + MATCH + "prompt: q}",
+            "rules.r2.match: same source and id as rules.r",
+        ),
+    ],
+)
+def test_invalid_rules(tmp_path: Path, text: str, error: str) -> None:
+    with pytest.raises(ConfigError, match=f"^{re.escape(error)}"):
+        _ = load_config(write(tmp_path, text))
+
+
+def candidate(rule_id: str, prompt: str | None = None, *, error: bool = False) -> Candidate:
+    return Candidate(
+        source="tool",
+        rule_id=rule_id,
+        path="a.py",
+        start_line=1,
+        end_line=1,
+        message="m",
+        prompt=prompt,
+        severity="error" if error else None,
+    )
+
+
+RULE = RuleConfig(rule_id="r", source="tool", match_id="x", prompt="rule?", severity="info")
+
+
+def test_rule_overrides_candidate_prompt_and_severity() -> None:
+    found = candidate("x", "own?", error=True)
+    findings, dropped = apply_rules([found], (RULE,))
+    assert findings == [
+        Finding(
+            candidate=found, prompt="rule?", severity="info", status="untriaged", reason="no-triage"
+        )
+    ]
+    assert not dropped
+
+
+def test_candidate_prompt_and_severity_are_used_without_rule() -> None:
+    findings, _ = apply_rules([candidate("y", "own?", error=True), candidate("z", "own?")], (RULE,))
+    assert [(f.prompt, f.severity) for f in findings] == [("own?", "error"), ("own?", "warning")]
+
+
+def test_rules_match_on_source_and_id() -> None:
+    other_source = Candidate(
+        source="other", rule_id="x", path="a.py", start_line=1, end_line=1, message="m"
+    )
+    findings, dropped = apply_rules([other_source, other_source, candidate("q")], (RULE,))
+    assert findings == []
+    assert dropped == {"other:x": 2, "tool:q": 1}

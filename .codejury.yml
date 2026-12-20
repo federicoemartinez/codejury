@@ -1,0 +1,33 @@
+context: |
+  codejury is a Python CLI. It runs static analysis tools ("sources"), normalizes
+  their output into candidates and asks an LLM to triage each candidate against the
+  question of its rule. Stages: run sources, parse, filter by scope, attach rules,
+  triage, report. Layers, bottom to top: model, parsers, config, scope, sources,
+  triage, state, report/forge, cli; a module only imports lower layers.
+
+sources:
+  opengrep:
+    # architecture rules limit themselves to src/ with `paths`
+    cmd: "opengrep scan --json --quiet --config .codejury/rules {files}"
+    format: opengrep-json
+    include: ["src/*", "tests/*", "scripts/*", ".codejury/scripts/*", "Makefile", "*.toml", ".github/*"]
+  complexity:
+    # below the lint gate (10) on purpose: these are candidates, not failures
+    cmd: >-
+      ruff check --select C901 --config lint.mccabe.max-complexity=6
+      --output-format sarif --force-exclude {files}
+    format: sarif
+    include: ["src/*.py"]
+  layering:
+    cmd: "python .codejury/scripts/layering.py {files}"
+    format: hc-json
+    include: ["src/*.py"]
+
+rules:
+  pipeline-stage-mixing:
+    match: {source: complexity, id: C901}
+    severity: warning
+    prompt: >-
+      Does this function mix more than one pipeline stage (running tools, parsing
+      output, filtering by scope, attaching rules, triage, reporting)? Long
+      single-purpose functions, such as a parser walking one output format, are fine.

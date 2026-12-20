@@ -1,0 +1,11 @@
+[
+  {
+    "filePath": "/repo/web/a.js",
+    "messages": [
+      {"ruleId": "no-restricted-syntax", "severity": 2, "message": "Banned", "line": 3, "endLine": 5},
+      {"ruleId": "max-depth", "severity": 1, "message": "Too deep", "line": 8, "endLine": null},
+      {"ruleId": null, "fatal": true, "severity": 2, "message": "Parsing error"}
+    ]
+  },
+  {"filePath": "/repo/web/clean.js", "messages": []}
+]
