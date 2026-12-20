@@ -83,6 +83,18 @@ def test_api_errors_are_backend_errors() -> None:
         _ = api_backend("claude-opus-5", down)(PROMPT)
 
 
+def test_a_bad_request_leaves_the_batch_untriaged_instead_of_aborting() -> None:
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    response = httpx2.Response(400, request=request, json={"error": {"message": "too long"}})
+
+    def oversized(**_: object) -> BetaMessage:
+        msg = "prompt too long"
+        raise anthropic.BadRequestError(msg, response=response, body=None)
+
+    with pytest.raises(TriageError, match="Anthropic API"):
+        _ = api_backend("claude-opus-5", oversized)(PROMPT)
+
+
 def test_default_client_is_built_lazily_without_a_network_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
