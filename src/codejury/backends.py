@@ -1,12 +1,12 @@
 import shlex
 import subprocess
 from collections.abc import Callable
-from typing import cast
+from typing import assert_never, cast
 
 import anthropic
 from anthropic.types.beta import BetaMessage
 
-from codejury.config import DEFAULT_MODEL, TriageConfig
+from codejury.config import DEFAULT_MODEL, Backend, TriageConfig
 from codejury.triage import BackendError, Call, Judge, Prompt, TriageError
 
 _STDERR_LINES = 5
@@ -38,13 +38,15 @@ VERDICTS_SCHEMA: dict[str, object] = {
 
 def make_judge(triage: TriageConfig) -> Judge:
     match triage.backend:
-        case "api":
+        case Backend.API:
             return Judge(api_backend(triage.model), f"api:{triage.model}")
-        case "command":
+        case Backend.COMMAND:
             return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
-        case "none" | "host":  # pragma: no branch - exhaustive over Backend
+        case Backend.NONE | Backend.HOST:
             msg = f"make_judge: no judge for backend {triage.backend!r}"
             raise ValueError(msg)
+        case _:
+            assert_never(triage.backend)
 
 
 def api_backend(model: str, create: Create | None = None) -> Call:

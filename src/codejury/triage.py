@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import cast
 
 from codejury.config import Config, TriageConfig
-from codejury.model import SEVERITIES, Finding, Verdict, verdict_or_none
+from codejury.model import Finding, Severity, Verdict, verdict_or_none
 
 _FORMAT = (
     '{"verdicts": [{"id": "f1", "reason": "...", '
@@ -368,4 +368,4 @@ def _numbered(lines: list[str], ranges: list[tuple[int, int]]) -> str:
 
 
 def _rank(finding: Finding) -> int:
-    return SEVERITIES.index(finding.severity)
+    return list(Severity).index(finding.severity)

@@ -7,7 +7,7 @@ import pytest
 from gitrepo import commit
 
 from codejury.config import Config, SourceConfig
-from codejury.model import Candidate
+from codejury.model import Candidate, Severity
 from codejury.scope import Scope
 from codejury.sources import SourceError, collect, expand, prepare
 
@@ -253,6 +253,6 @@ def test_hc_json_records_round_trip(tmp_path: Path) -> None:
             end_line=4,
             message="m",
             prompt="q",
-            severity="info",
+            severity=Severity.INFO,
         )
     ]
