@@ -592,6 +592,22 @@ def test_cached_verdicts_skip_the_call_and_the_budget(tmp_path: Path) -> None:
     assert again.fresh == {}
 
 
+def test_a_changed_question_invalidates_the_cache(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    original = finding("a.py", 1)
+    system = system_prompt("ctx")
+    batch = build_batches([original], tmp_path, TriageConfig())[0][0]
+    stale_key = cache_key("t", system, batch, original)
+    cache = {stale_key: Judgement("old reason", "ok")}
+
+    changed = replace(original, prompt="a different question?")
+    result = run(
+        [changed], Judge(lambda _: answer(("f1", "violation")), "t"), config(tmp_path), cache
+    )
+    assert [f.status for f in result.findings] == ["violation"]
+    assert result.fresh  # the rule's new prompt produced a fresh call, not the stale cache hit
+
+
 def test_cache_key_changes_with_what_was_judged() -> None:
     batch = Batch(path="a.py", code="    1  x", findings=(finding("a.py", 1),))
     base = cache_key("t", "S", batch, finding("a.py", 1))

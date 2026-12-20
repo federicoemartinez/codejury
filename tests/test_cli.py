@@ -150,6 +150,20 @@ def test_fail_on_threshold(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert main(["scan", "--fail-on", "warning"]) == 1
 
 
+def test_a_source_error_wins_over_a_blocking_violation(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_LLM))} violation"
+    _ = project(repo, "  broken: {cmd: no-such-tool-xyz, format: sarif}\n")
+    config = (repo / ".codejury.yml").read_text(encoding="utf-8")
+    config += "rules:\n  strict: {match: {source: fake, id: r}, prompt: q, severity: error}\n"
+    config += f"triage: {{backend: command, command: '{llm}'}}\n"
+    _ = commit(repo, {".codejury.yml": config})
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 2
+    assert "violation  error  fake/r" in capsys.readouterr().out
+
+
 def test_cache_avoids_a_second_call(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log = repo / "calls.log"
     judged_project(repo, f"ok {shlex.quote(str(log))}")
