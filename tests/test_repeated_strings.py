@@ -144,6 +144,36 @@ def test_string_annotations_are_ignored(tmp_path: Path) -> None:
     assert candidates == []
 
 
+def test_module_level_annotated_assignment_annotation_is_ignored(tmp_path: Path) -> None:
+    files = {
+        "src/codejury/model.py": 'x: "Finding" = f()\n',
+        "src/codejury/state.py": 'y: "Finding" = g()\n',
+    }
+    candidates = scan(tmp_path, files, *files)
+    assert candidates == []
+
+
+def test_membership_test_left_operand_is_ignored(tmp_path: Path) -> None:
+    files = {
+        "src/codejury/model.py": 'if "python" in raw:\n    pass\n',
+        "src/codejury/state.py": 'if "python" not in raw:\n    pass\n',
+    }
+    candidates = scan(tmp_path, files, *files)
+    assert candidates == []
+
+
+def test_membership_test_right_operand_elements_are_still_counted(tmp_path: Path) -> None:
+    files = {
+        "src/codejury/model.py": 'A = x in ("closed", "open")\n',
+        "src/codejury/state.py": 'B = ["closed"]\n',
+    }
+    candidates = scan(tmp_path, files, *files)
+    assert [(c["path"], c["start_line"]) for c in candidates] == [
+        ("src/codejury/model.py", 1),
+        ("src/codejury/state.py", 1),
+    ]
+
+
 def test_comparisons_returns_and_default_values_are_still_counted(tmp_path: Path) -> None:
     files = {
         "src/codejury/model.py": "A = status == 'closed'\ndef f():\n    return 'closed'\n",

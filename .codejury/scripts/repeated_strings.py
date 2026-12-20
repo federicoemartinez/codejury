@@ -41,6 +41,10 @@ def _is_name_position(node: ast.Constant, parent: ast.AST | None) -> bool:
         return node in parent.keys
     if isinstance(parent, _FUNCTIONS):
         return parent.returns is node
+    if isinstance(parent, ast.Compare):
+        # the left operand of a membership test names a field ("key" in mapping),
+        # unlike the container on the right (x in ("a", "b")) or an equality check
+        return parent.left is node and isinstance(parent.ops[0], (ast.In, ast.NotIn))
     attr = _NAME_ATTR.get(type(parent))
     return attr is not None and getattr(parent, attr) is node
 
