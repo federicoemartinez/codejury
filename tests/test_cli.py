@@ -8,6 +8,7 @@ import pytest
 from gitrepo import commit
 
 from codejury.cli import main
+from codejury.state import cache_path, load_cache
 
 TOOL = """\
 import json
@@ -167,6 +168,59 @@ def test_backend_failure_exits_2(
     monkeypatch.chdir(repo)
     assert main(["scan"]) == 2
     assert "exited with 3: quota exceeded" in capsys.readouterr().err
+
+
+FLAKY_LLM = """\
+import json
+import re
+import sys
+
+text = sys.stdin.read()
+if "b.py" in text:
+    sys.stderr.write("down\\n")
+    raise SystemExit(3)
+ids = re.findall(r"id: (f\\d+)", text)
+verdicts = [{"id": i, "reason": "ok", "verdict": "ok", "missing": ""} for i in ids]
+print(json.dumps({"verdicts": verdicts}))
+"""
+
+
+def test_backend_error_reports_partial_results_and_exits_2(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = f"{shlex.quote(sys.executable)} flaky_llm.py"
+    _ = (repo / "tool.py").write_text(TWO_FILES_TOOL, encoding="utf-8")
+    config = (
+        "sources:\n"
+        f"  fake: {{cmd: '{shlex.quote(sys.executable)} tool.py {{files}}', format: hc-json}}\n"
+        f"triage: {{backend: command, command: '{llm}', concurrency: 1}}\n"
+    )
+    _ = commit(
+        repo, {".codejury.yml": config, "flaky_llm.py": FLAKY_LLM, "a.py": "1\n", "b.py": "1\n"}
+    )
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--format", "json"]) == 2
+    captured = capsys.readouterr()
+    findings, summary = parse(captured.out)
+    statuses = {cast("str", f["path"]): cast("str", f["status"]) for f in findings}
+    reasons = {cast("str", f["path"]): cast("str", f["reason"]) for f in findings}
+    assert statuses == {"a.py": "ok", "b.py": "untriaged"}
+    assert "backend error" in reasons["b.py"]
+    errors = cast("list[str]", summary["errors"])
+    assert errors
+    assert "triage: " in errors[0]
+    assert captured.err.startswith("codejury: triage: ")
+    assert "exited with 3: down" in captured.err
+    assert load_cache(cache_path(repo))  # the a.py verdict was still saved
+
+
+def test_every_triage_call_failing_warns_without_changing_the_exit_code(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judged_project(repo, "garbage")
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 0
+    assert "every triage call failed" in capsys.readouterr().err
 
 
 def test_triage_override_and_budget(

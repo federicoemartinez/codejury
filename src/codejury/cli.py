@@ -20,7 +20,7 @@ from codejury.report import Summary, render_host, render_json, render_text
 from codejury.scope import Scope, ScopeError, changed_lines, in_scope, resolve_paths
 from codejury.sources import SourceError, collect, prepare
 from codejury.state import cache_path, load_cache, save_cache
-from codejury.triage import BackendError, host_batches, host_instructions, run
+from codejury.triage import host_batches, host_instructions, run
 
 EXIT_OK = 0
 EXIT_VIOLATIONS = 1
@@ -81,7 +81,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv, namespace=ScanArgs())
     try:
         return scan(args)
-    except (ConfigError, ScopeError, SourceError, BackendError) as exc:
+    except (ConfigError, ScopeError, SourceError) as exc:
         _ = sys.stderr.write(f"codejury: {exc}\n")
         return EXIT_ERROR
 
@@ -96,18 +96,19 @@ def scan(args: ScanArgs) -> int:
     kept = [candidate for candidate in collected.candidates if in_scope(candidate, scope)]
     findings, dropped = apply_rules(kept, config.rules)
     triage = _resolve_triage(config.triage, args)
-    findings = _triage(findings, replace(config, triage=triage), args)
+    findings, triage_error = _triage(findings, replace(config, triage=triage), args)
+    errors = [*collected.errors, *([f"triage: {triage_error}"] if triage_error else [])]
     summary = Summary(
         findings=findings,
         dropped_without_prompt=dropped,
         out_of_scope=len(collected.candidates) - len(kept),
         skipped_sources=collected.skipped,
-        errors=collected.errors,
+        errors=errors,
     )
     _ = sys.stdout.write(_render(summary, triage, config.context, args.output_format))
-    for error in collected.errors:
+    for error in errors:
         _ = sys.stderr.write(f"codejury: {error}\n")
-    if collected.errors:
+    if errors:
         return EXIT_ERROR
     return EXIT_VIOLATIONS if _blocking(findings, args.fail_on) else EXIT_OK
 
@@ -128,16 +129,16 @@ def _render(summary: Summary, triage: TriageConfig, context: str, output_format:
     return render_json(summary) if output_format == "json" else render_text(summary)
 
 
-def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> list[Finding]:
+def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> tuple[list[Finding], str]:
     if config.triage.backend in ("none", "host"):
-        return findings
+        return findings, ""
     path = cache_path(config.root)
     stored = load_cache(path)
-    judged, fresh = run(
-        findings, make_judge(config.triage), config, {} if args.no_cache else stored
-    )
-    save_cache(path, stored | fresh)
-    return judged
+    result = run(findings, make_judge(config.triage), config, {} if args.no_cache else stored)
+    save_cache(path, stored | result.fresh)
+    if result.all_invalid:
+        _ = sys.stderr.write("codejury: every triage call failed; findings stay untriaged\n")
+    return result.findings, result.backend_error
 
 
 def _blocking(findings: list[Finding], fail_on: str) -> bool:
