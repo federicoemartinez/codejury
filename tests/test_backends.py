@@ -158,6 +158,16 @@ def test_make_judge_for_command() -> None:
     assert judge.backend_id == "command:" + " ".join([*FAKE, "ok"])
 
 
+def test_make_judge_rejects_none() -> None:
+    with pytest.raises(ValueError, match=r"no judge for backend 'none'"):
+        _ = make_judge(TriageConfig(backend="none"))
+
+
+def test_make_judge_rejects_host() -> None:
+    with pytest.raises(ValueError, match=r"no judge for backend 'host'"):
+        _ = make_judge(TriageConfig(backend="host"))
+
+
 def test_make_judge_for_api(monkeypatch: pytest.MonkeyPatch) -> None:
     recorder = Recorder(message("{}"))
 

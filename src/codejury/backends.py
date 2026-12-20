@@ -37,9 +37,14 @@ VERDICTS_SCHEMA: dict[str, object] = {
 
 
 def make_judge(triage: TriageConfig) -> Judge:
-    if triage.backend == "api":
-        return Judge(api_backend(triage.model), f"api:{triage.model}")
-    return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
+    match triage.backend:
+        case "api":
+            return Judge(api_backend(triage.model), f"api:{triage.model}")
+        case "command":
+            return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
+        case _:
+            msg = f"make_judge: no judge for backend {triage.backend!r}"
+            raise ValueError(msg)
 
 
 def api_backend(model: str, create: Create | None = None) -> Call:

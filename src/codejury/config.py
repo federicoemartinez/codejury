@@ -2,7 +2,7 @@ import shlex
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import yaml
 
@@ -10,7 +10,8 @@ from codejury.model import SEVERITIES, Candidate, Finding, Severity, severity_or
 
 FILES_PLACEHOLDER = "{files}"
 DEFAULT_MODEL = "claude-opus-5"
-BACKENDS: tuple[str, ...] = ("none", "command", "api", "host")
+type Backend = Literal["none", "command", "api", "host"]
+BACKENDS: tuple[Backend, ...] = ("none", "command", "api", "host")
 _TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
 _RULE_KEYS = frozenset({"match", "severity", "prompt"})
@@ -54,7 +55,7 @@ class RuleConfig:
 
 @dataclass(frozen=True)
 class TriageConfig:
-    backend: str = "none"
+    backend: Backend = "none"
     command: tuple[str, ...] = ()
     model: str = DEFAULT_MODEL
     max_calls: int = 50
@@ -106,6 +107,13 @@ def load_config(path: Path) -> Config:
         rules=rules,
         triage=_triage(top["triage"]) if "triage" in top else TriageConfig(),
     )
+
+
+def backend_or_none(value: str) -> Backend | None:
+    for backend in BACKENDS:
+        if backend == value:
+            return backend
+    return None
 
 
 def check_triage(triage: TriageConfig) -> None:
@@ -225,9 +233,10 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
 def _triage(value: object) -> TriageConfig:
     raw = _mapping(value, "triage")
     _check_keys(raw, _TRIAGE_KEYS, "triage")
-    backend = _text(raw.get("backend", "none"), "triage.backend")
-    if backend not in BACKENDS:
-        msg = f"triage.backend: expected one of {', '.join(BACKENDS)}, got {backend!r}"
+    backend_text = _text(raw.get("backend", "none"), "triage.backend")
+    backend = backend_or_none(backend_text)
+    if backend is None:
+        msg = f"triage.backend: expected one of {', '.join(BACKENDS)}, got {backend_text!r}"
         raise ConfigError(msg)
     defaults = TriageConfig()
     result = TriageConfig(
