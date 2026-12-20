@@ -133,7 +133,11 @@ def _render(
 ) -> str:
     if triage.backend == "host":
         return render_host(host_instructions(context), host_batches(summary.findings), summary)
-    return render_json(summary) if output_format == "json" else render_text(summary)
+    match output_format:
+        case "json":
+            return render_json(summary)
+        case "text":  # pragma: no branch - exhaustive over OutputFormat
+            return render_text(summary)
 
 
 def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> tuple[list[Finding], str]:

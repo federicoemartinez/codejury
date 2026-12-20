@@ -42,7 +42,7 @@ def make_judge(triage: TriageConfig) -> Judge:
             return Judge(api_backend(triage.model), f"api:{triage.model}")
         case "command":
             return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
-        case _:
+        case "none" | "host":  # pragma: no branch - exhaustive over Backend
             msg = f"make_judge: no judge for backend {triage.backend!r}"
             raise ValueError(msg)
 
