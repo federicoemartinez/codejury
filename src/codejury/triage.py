@@ -74,6 +74,39 @@ def system_prompt(context: str) -> str:
     )
 
 
+def host_instructions(context: str) -> str:
+    sentence = (
+        "Read each file yourself and follow calls into other files when a question needs "
+        "it. Report the verdicts to the user; do not edit code unless asked."
+    )
+    return f"{system_prompt(context)}\n\n{sentence}"
+
+
+def host_batches(findings: list[Finding]) -> list[dict[str, object]]:
+    by_path: dict[str, list[Finding]] = {}
+    for finding in sorted(findings, key=_rank):
+        by_path.setdefault(finding.candidate.path, []).append(finding)
+    batches: list[dict[str, object]] = []
+    counter = 1
+    for path, group in by_path.items():
+        candidates: list[dict[str, object]] = []
+        for finding in group:
+            c = finding.candidate
+            candidates.append(
+                {
+                    "id": f"f{counter}",
+                    "rule": f"{c.source}/{c.rule_id}",
+                    "lines": [c.start_line, c.end_line],
+                    "severity": finding.severity,
+                    "message": c.message,
+                    "question": finding.prompt,
+                }
+            )
+            counter += 1
+        batches.append({"path": path, "candidates": candidates})
+    return batches
+
+
 def run(
     findings: list[Finding], judge: Judge, config: Config, cache: dict[str, Judgement]
 ) -> tuple[list[Finding], dict[str, Judgement]]:

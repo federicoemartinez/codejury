@@ -18,6 +18,8 @@ from codejury.triage import (
     TriageError,
     build_batches,
     cache_key,
+    host_batches,
+    host_instructions,
     parse_verdicts,
     render_prompt,
     run,
@@ -175,6 +177,63 @@ def test_window_does_not_start_before_line_one(tmp_path: Path) -> None:
     [batch], _ = build_batches([finding("a.py", 1)], tmp_path, limits)
     numbers = [line.split()[0] for line in batch.code.splitlines()]
     assert numbers == ["1", "2"]
+
+
+def test_host_instructions_contains_context_and_the_read_files_sentence() -> None:
+    text = host_instructions("Hexagonal.")
+    assert "Project context:\nHexagonal." in text
+    assert (
+        "Read each file yourself and follow calls into other files when a question needs "
+        "it. Report the verdicts to the user; do not edit code unless asked."
+    ) in text
+
+
+def test_host_batches_is_empty_for_no_findings() -> None:
+    assert host_batches([]) == []
+
+
+def test_host_batches_groups_by_path_most_severe_first_with_unique_ids() -> None:
+    findings = [
+        finding("b.py", 1, "error"),
+        finding("a.py", 5, "error", end=6),
+        finding("a.py", 1, "warning"),
+    ]
+    assert host_batches(findings) == [
+        {
+            "path": "b.py",
+            "candidates": [
+                {
+                    "id": "f1",
+                    "rule": "t/r",
+                    "lines": [1, 1],
+                    "severity": "error",
+                    "message": "m",
+                    "question": "q?",
+                },
+            ],
+        },
+        {
+            "path": "a.py",
+            "candidates": [
+                {
+                    "id": "f2",
+                    "rule": "t/r",
+                    "lines": [5, 6],
+                    "severity": "error",
+                    "message": "m",
+                    "question": "q?",
+                },
+                {
+                    "id": "f3",
+                    "rule": "t/r",
+                    "lines": [1, 1],
+                    "severity": "warning",
+                    "message": "m",
+                    "question": "q?",
+                },
+            ],
+        },
+    ]
 
 
 def test_render_prompt() -> None:

@@ -3,7 +3,7 @@ from collections import Counter
 from typing import cast
 
 from codejury.model import Candidate, Finding, Status
-from codejury.report import Summary, render_json, render_text
+from codejury.report import Summary, render_host, render_json, render_text
 
 
 def finding(path: str, line: int, status: Status) -> Finding:
@@ -88,6 +88,34 @@ def test_json() -> None:
         "skipped_sources": ["eslint", "phpstan"],
         "errors": ["phpstan: boom"],
     }
+
+
+def test_render_host_json_layout() -> None:
+    empty = Summary(
+        findings=[], dropped_without_prompt=Counter(), out_of_scope=0, skipped_sources=[], errors=[]
+    )
+    assert render_host("Judge carefully, café.", [], empty) == (
+        "{\n"
+        '  "instructions": "Judge carefully, café.",\n'
+        '  "batches": [],\n'
+        '  "summary": {\n'
+        '    "counts": {},\n'
+        '    "out_of_scope": 0,\n'
+        '    "dropped_without_prompt": {},\n'
+        '    "skipped_sources": [],\n'
+        '    "errors": []\n'
+        "  }\n"
+        "}\n"
+    )
+
+
+def test_render_host_shares_the_same_summary_object_as_render_json() -> None:
+    batches: list[dict[str, object]] = [{"path": "a.py", "candidates": [{"id": "f1"}]}]
+    payload = cast("dict[str, object]", json.loads(render_host("inst", batches, SUMMARY)))
+    assert payload["instructions"] == "inst"
+    assert payload["batches"] == batches
+    expected_summary = cast("dict[str, object]", json.loads(render_json(SUMMARY)))["summary"]
+    assert payload["summary"] == expected_summary
 
 
 def test_json_layout_for_an_empty_run() -> None:

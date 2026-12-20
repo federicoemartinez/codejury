@@ -10,7 +10,7 @@ from codejury.model import SEVERITIES, Candidate, Finding, Severity, severity_or
 
 FILES_PLACEHOLDER = "{files}"
 DEFAULT_MODEL = "claude-opus-5"
-BACKENDS: tuple[str, ...] = ("none", "command", "api")
+BACKENDS: tuple[str, ...] = ("none", "command", "api", "host")
 _TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
 _RULE_KEYS = frozenset({"match", "severity", "prompt"})

@@ -206,6 +206,74 @@ print(json.dumps([
 """
 
 
+def host_project(repo: Path) -> None:
+    _ = project(repo)
+    config = (repo / ".codejury.yml").read_text(encoding="utf-8")
+    config += "rules:\n  strict: {match: {source: fake, id: r}, prompt: q, severity: error}\n"
+    config += "triage: {backend: host}\n"
+    _ = commit(repo, {".codejury.yml": config})
+
+
+def test_host_mode_prints_json_regardless_of_format(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host_project(repo)
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--format", "text"]) == 0
+    payload = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+    assert "Read each file yourself" in cast("str", payload["instructions"])
+    assert payload["batches"] == [
+        {
+            "path": "a.py",
+            "candidates": [
+                {
+                    "id": "f1",
+                    "rule": "fake/r",
+                    "lines": [2, 2],
+                    "severity": "error",
+                    "message": "",
+                    "question": "q",
+                },
+                {
+                    "id": "f2",
+                    "rule": "fake/r",
+                    "lines": [5, 5],
+                    "severity": "error",
+                    "message": "",
+                    "question": "q",
+                },
+            ],
+        }
+    ]
+    assert payload["summary"] == {
+        "counts": {"untriaged": 2},
+        "out_of_scope": 0,
+        "dropped_without_prompt": {"fake:no-prompt": 1},
+        "skipped_sources": [],
+        "errors": [],
+    }
+    assert not (repo / ".codejury" / "cache.json").exists()
+
+
+def test_host_override_skips_the_configured_backend_and_the_cache(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judged_project(repo, "fail")  # a command that would exit 2 if it were ever called
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--triage", "host"]) == 0
+    assert not (repo / ".codejury" / "cache.json").exists()
+
+
+def test_host_mode_exits_2_on_source_errors(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ = project(repo, "  broken: {cmd: no-such-tool-xyz, format: sarif}\n")
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--triage", "host"]) == 2
+    payload = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+    assert cast("dict[str, object]", payload["summary"])["errors"] != []
+
+
 def test_max_calls_limits_how_many_file_batches_are_judged(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
