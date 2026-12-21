@@ -435,13 +435,17 @@ def test_agent_timeout_leaves_candidates_untriaged_without_failing(
     assert summary["errors"] == []
 
 
-def test_a_failing_agent_exits_2(
+def test_a_failing_agent_leaves_candidates_untriaged_without_failing(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     agent_project(repo, "fail")
     monkeypatch.chdir(repo)
-    assert main(["scan"]) == 2
-    assert "exited with 1: budget limit reached" in capsys.readouterr().err
+    assert main(["scan", "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    findings, _ = parse(captured.out)
+    assert {f["status"] for f in findings} == {"untriaged"}
+    assert all("exited with 1: budget limit reached" in cast("str", f["reason"]) for f in findings)
+    assert "every triage call failed" in captured.err
 
 
 def test_agent_verdicts_are_cached(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

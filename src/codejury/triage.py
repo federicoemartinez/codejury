@@ -193,8 +193,8 @@ def run(
     batches.sort(key=lambda batch: _rank(batch.findings[0]))
     sent, resolved = _collect_pending(batches, lanes, cache, triage.max_calls)
     done.extend(resolved)
-    fresh, error, invalid = _run_batches(sent, lanes, triage.concurrency, done)
-    all_invalid = bool(sent) and not error and invalid == len(sent)
+    fresh, error, unanswered = _run_batches(sent, lanes, triage.concurrency, done)
+    all_invalid = bool(sent) and not error and unanswered == len(sent)
     return Result(findings=done, fresh=fresh, backend_error=error, all_invalid=all_invalid)
 
 
@@ -239,7 +239,7 @@ def _run_batches(
     fresh: dict[str, Judgement] = {}
     backend_error = ""
     session_error = ""
-    invalid = 0
+    unanswered = 0
     failed: list[Batch] = []
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         futures = {pool.submit(_ask, batch, *lanes[batch.level]): batch for batch in sent}
@@ -259,16 +259,18 @@ def _run_batches(
                 continue
             except SessionFailure as exc:
                 done.extend(replace(f, reason=str(exc)) for f in batch.findings)
-                if exc.error and not session_error:
-                    session_error = str(exc)
+                if exc.error:
+                    session_error = session_error or str(exc)
+                else:
+                    unanswered += 1
                 continue
-            invalid += _record(outcome, batch, lanes[batch.level], done, fresh)
+            unanswered += _record(outcome, batch, lanes[batch.level], done, fresh)
     done.extend(
         replace(f, reason=f"backend error: {backend_error}")
         for batch in failed
         for f in batch.findings
     )
-    return fresh, backend_error or session_error, invalid
+    return fresh, backend_error or session_error, unanswered
 
 
 def _record(

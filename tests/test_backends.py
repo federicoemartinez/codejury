@@ -200,11 +200,13 @@ def test_agent_timeout_is_a_failure_but_not_an_error(tmp_path: Path) -> None:
     assert excinfo.value.error is False
 
 
-def test_agent_exit_code_is_an_error_with_the_stderr_head(tmp_path: Path) -> None:
+def test_agent_exit_code_is_a_failure_with_the_stderr_head_but_not_an_error(
+    tmp_path: Path,
+) -> None:
     with pytest.raises(SessionFailure) as excinfo:
         _ = agent_backend((*FAKE_AGENT, "fail"), tmp_path, 30)(PROMPT)
     assert str(excinfo.value).endswith("exited with 1: budget limit reached\nmore detail")
-    assert excinfo.value.error is True
+    assert excinfo.value.error is False
 
 
 def test_agent_that_cannot_start_is_an_error(tmp_path: Path) -> None:

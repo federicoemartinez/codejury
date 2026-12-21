@@ -139,10 +139,10 @@ def agent_backend(argv: tuple[str, ...], cwd: Path, timeout: int) -> Call:
         except OSError as exc:
             msg = f"cannot run {argv[0]}: {exc}"
             raise SessionFailure(msg, error=True) from exc
-        # like an LLM client, an agent that exits non-zero produced no answer
+        # `claude -p` exits 1 on --max-turns, a routine cap: lose the batch, not the run
         if result.returncode != 0:
             msg = f"{argv[0]} exited with {result.returncode}: {_stderr_head(result.stderr)}"
-            raise SessionFailure(msg, error=True)
+            raise SessionFailure(msg, error=False)
         return result.stdout
 
     return call

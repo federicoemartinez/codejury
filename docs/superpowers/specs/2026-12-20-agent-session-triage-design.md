@@ -97,7 +97,8 @@ overriding rules and `default`:
 |---|---|---|
 | Invalid or incomplete verdicts | `untriaged`, reason `invalid response: ...`; no retry | not an error |
 | Timeout | `untriaged`, reason `agent timed out after Ns` | not an error |
-| Non-zero exit, or the command cannot start | `untriaged`, reason with the exit code and the first stderr lines | exit 2 |
+| Non-zero exit (e.g. `claude -p` hitting `--max-turns` or `--max-budget-usd`) | `untriaged`, reason with the exit code and the first stderr lines | not an error |
+| The command cannot start | `untriaged`, reason `cannot run ...` | exit 2 |
 
 One-shot keeps its current behaviour, including one retry on invalid output and cancelling
 pending calls on a backend error.
@@ -159,8 +160,7 @@ Gemini command).
 - Skipping candidates the jury already commented on in CI (needs merge-request comments).
 - A per-run spending cap.
 
-## To verify during implementation
+## Decided during implementation
 
-- The exit code of `claude -p` when it hits `--max-budget-usd` or `--max-turns`. If it is
-  non-zero, hitting a cap fails the run with exit 2; decide then whether that is acceptable or
-  needs a special case.
+- `claude -p` exits 1 when it hits `--max-turns`, so a non-zero exit leaves the session's
+  candidates `untriaged` without failing the run.

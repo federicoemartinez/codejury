@@ -823,6 +823,26 @@ def test_a_failed_session_is_an_error_but_does_not_cancel_the_others(tmp_path: P
     assert result.backend_error == "agent exited with 1: boom"
 
 
+def test_sessions_that_all_fail_without_an_error_count_as_all_invalid(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+
+    def capped(_: Prompt) -> str:
+        msg = "agent exited with 1: max turns"
+        raise SessionFailure(msg, error=False)
+
+    result = run(
+        [session("a.py", 1), session("b.py", 1)],
+        None,
+        config(tmp_path, agent=AGENT),
+        {},
+        agent=Judge(capped, "a"),
+    )
+    assert [f.status for f in result.findings] == ["untriaged", "untriaged"]
+    assert result.all_invalid is True
+    assert result.backend_error == ""
+
+
 def test_both_levels_share_one_budget_most_severe_first(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
     write_lines(tmp_path, "b.py", 3)
