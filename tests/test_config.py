@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from codejury.config import (
+    DEFAULT_MODEL,
     Config,
     ConfigError,
     RuleConfig,
@@ -256,6 +257,7 @@ def test_triage_defaults_to_no_backend(tmp_path: Path) -> None:
     config = load_config(write(tmp_path, "sources: {t: {cmd: x, format: sarif}}"))
     assert config.triage == TriageConfig()
     assert config.triage.backend == "none"
+    assert config.triage.model == DEFAULT_MODEL == "claude-opus-5"
 
 
 def test_triage_limits(tmp_path: Path) -> None:
@@ -278,7 +280,7 @@ def test_triage_section_present_but_empty_uses_all_defaults(tmp_path: Path) -> N
     ("triage", "error"),
     [
         ("3", "triage: expected a mapping"),
-        ("{backend: magic}", "triage.backend: expected one of none, command, got 'magic'"),
+        ("{backend: magic}", "triage.backend: expected one of none, command, api, got 'magic'"),
         ("{backend: ''}", "triage.backend: must not be empty"),
         ("{max_calls: 0}", "triage.max_calls: expected an integer >= 1, got 0"),
         (
@@ -289,6 +291,7 @@ def test_triage_section_present_but_empty_uses_all_defaults(tmp_path: Path) -> N
         ("{concurrency: true}", "triage.concurrency: expected an integer >= 1, got True"),
         ("{context_lines: -1}", "triage.context_lines: expected an integer >= 0, got -1"),
         ("{retries: 2}", "triage: unknown key(s) retries"),
+        ("{model: ''}", "triage.model: must not be empty"),
     ],
 )
 def test_invalid_triage(tmp_path: Path, triage: str, error: str) -> None:
@@ -321,3 +324,15 @@ def test_invalid_command_backend(tmp_path: Path, triage: str, error: str) -> Non
     text = f"sources: {{t: {{cmd: x, format: sarif}}}}\ntriage: {triage}\n"
     with pytest.raises(ConfigError, match=f"^{re.escape(error)}"):
         _ = load_config(write(tmp_path, text))
+
+
+def test_api_backend_model(tmp_path: Path) -> None:
+    text = "sources: {t: {cmd: x, format: sarif}}\ntriage: {backend: api, model: claude-sonnet-5}\n"
+    assert load_config(write(tmp_path, text)).triage == TriageConfig(
+        backend="api", model="claude-sonnet-5"
+    )
+
+
+def test_api_backend_defaults_to_the_default_model(tmp_path: Path) -> None:
+    text = "sources: {t: {cmd: x, format: sarif}}\ntriage: {backend: api}\n"
+    assert load_config(write(tmp_path, text)).triage.model == DEFAULT_MODEL

@@ -9,7 +9,8 @@ import yaml
 from codejury.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
 
 FILES_PLACEHOLDER = "{files}"
-BACKENDS: tuple[str, ...] = ("none", "command")
+DEFAULT_MODEL = "claude-opus-5"
+BACKENDS: tuple[str, ...] = ("none", "command", "api")
 _TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
 _RULE_KEYS = frozenset({"match", "severity", "prompt"})
@@ -18,6 +19,7 @@ _TRIAGE_KEYS = frozenset(
     {
         "backend",
         "command",
+        "model",
         "max_calls",
         "max_candidates_per_call",
         "max_file_lines",
@@ -54,6 +56,7 @@ class RuleConfig:
 class TriageConfig:
     backend: str = "none"
     command: tuple[str, ...] = ()
+    model: str = DEFAULT_MODEL
     max_calls: int = 50
     max_candidates_per_call: int = 15
     max_file_lines: int = 800
@@ -230,6 +233,7 @@ def _triage(value: object) -> TriageConfig:
     result = TriageConfig(
         backend=backend,
         command=_triage_command(raw["command"]) if "command" in raw else (),
+        model=_text(raw["model"], "triage.model") if "model" in raw else DEFAULT_MODEL,
         max_calls=_count(raw.get("max_calls", defaults.max_calls), "triage.max_calls", 1),
         max_candidates_per_call=_count(
             raw.get("max_candidates_per_call", defaults.max_candidates_per_call),
