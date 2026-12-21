@@ -8,6 +8,7 @@ from codejury.config import (
     ConfigError,
     RuleConfig,
     SourceConfig,
+    TriageConfig,
     apply_rules,
     load_config,
 )
@@ -125,7 +126,7 @@ SOURCE = "sources:\n  t:\n    "
         ("sources: {}", "sources: define at least one source"),
         (
             "b: 1\na: 1\nsources: {}",
-            "config: unknown key(s) a, b; allowed: context, rules, sources",
+            "config: unknown key(s) a, b; allowed: context, rules, sources, triage",
         ),
         ("sources: {t: 3}", "sources.t: expected a mapping"),
         (SOURCE + "{cmd: x, format: ''}", "sources.t.format: must not be empty"),
@@ -249,3 +250,48 @@ def test_rules_match_on_source_and_id() -> None:
     findings, dropped = apply_rules([other_source, other_source, candidate("q")], (RULE,))
     assert findings == []
     assert dropped == {"other:x": 2, "tool:q": 1}
+
+
+def test_triage_defaults_to_no_backend(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, "sources: {t: {cmd: x, format: sarif}}"))
+    assert config.triage == TriageConfig()
+    assert config.triage.backend == "none"
+
+
+def test_triage_limits(tmp_path: Path) -> None:
+    text = (
+        "sources: {t: {cmd: x, format: sarif}}\n"
+        "triage: {backend: none, max_calls: 3, max_candidates_per_call: 2,"
+        " max_file_lines: 10, context_lines: 0, concurrency: 1}\n"
+    )
+    assert load_config(write(tmp_path, text)).triage == TriageConfig(
+        max_calls=3, max_candidates_per_call=2, max_file_lines=10, context_lines=0, concurrency=1
+    )
+
+
+def test_triage_section_present_but_empty_uses_all_defaults(tmp_path: Path) -> None:
+    text = "sources: {t: {cmd: x, format: sarif}}\ntriage: {}\n"
+    assert load_config(write(tmp_path, text)).triage == TriageConfig()
+
+
+@pytest.mark.parametrize(
+    ("triage", "error"),
+    [
+        ("3", "triage: expected a mapping"),
+        ("{backend: magic}", "triage.backend: expected one of none, got 'magic'"),
+        ("{backend: ''}", "triage.backend: must not be empty"),
+        ("{max_calls: 0}", "triage.max_calls: expected an integer >= 1, got 0"),
+        (
+            "{max_candidates_per_call: 0}",
+            "triage.max_candidates_per_call: expected an integer >= 1, got 0",
+        ),
+        ("{max_file_lines: 0}", "triage.max_file_lines: expected an integer >= 1, got 0"),
+        ("{concurrency: true}", "triage.concurrency: expected an integer >= 1, got True"),
+        ("{context_lines: -1}", "triage.context_lines: expected an integer >= 0, got -1"),
+        ("{retries: 2}", "triage: unknown key(s) retries"),
+    ],
+)
+def test_invalid_triage(tmp_path: Path, triage: str, error: str) -> None:
+    text = f"sources: {{t: {{cmd: x, format: sarif}}}}\ntriage: {triage}\n"
+    with pytest.raises(ConfigError, match=f"^{re.escape(error)}"):
+        _ = load_config(write(tmp_path, text))
