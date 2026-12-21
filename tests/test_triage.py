@@ -611,6 +611,27 @@ def test_a_backend_error_cancels_batches_not_yet_started(tmp_path: Path) -> None
     assert result.backend_error == "down"
 
 
+def test_ctrl_c_stops_batches_not_yet_started(tmp_path: Path) -> None:
+    for name in ("a.py", "b.py", "c.py"):
+        write_lines(tmp_path, name, 3)
+    called: list[str] = []
+
+    def interrupted(prompt: Prompt) -> str:
+        called.append(prompt.user.split('"')[1])
+        if len(called) == 1:
+            raise KeyboardInterrupt
+        # gives the main thread time to cancel what is still queued
+        time.sleep(0.1)
+        return answer(("f1", "ok"))
+
+    findings = [finding("a.py", 1), finding("b.py", 1), finding("c.py", 1)]
+    with pytest.raises(KeyboardInterrupt):
+        _ = run(findings, Judge(interrupted, "t"), config(tmp_path, concurrency=1), {})
+    # b.py may already be running when the interrupt arrives; c.py is still queued
+    assert called[0] == "a.py"
+    assert "c.py" not in called
+
+
 def test_a_second_backend_error_does_not_override_the_first(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
     write_lines(tmp_path, "b.py", 3)

@@ -243,28 +243,33 @@ def _run_batches(
     failed: list[Batch] = []
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         futures = {pool.submit(_ask, batch, *lanes[batch.level]): batch for batch in sent}
-        for future in as_completed(futures):
-            batch = futures[future]
-            if future.cancelled():
-                failed.append(batch)
-                continue
-            try:
-                outcome = future.result()
-            except BackendError as exc:
-                failed.append(batch)
-                if not backend_error:
-                    backend_error = str(exc)
-                    for other in futures:
-                        _ = other.cancel()
-                continue
-            except SessionFailure as exc:
-                done.extend(replace(f, reason=str(exc)) for f in batch.findings)
-                if exc.error:
-                    session_error = session_error or str(exc)
-                else:
-                    unanswered += 1
-                continue
-            unanswered += _record(outcome, batch, lanes[batch.level], done, fresh)
+        try:
+            for future in as_completed(futures):
+                batch = futures[future]
+                if future.cancelled():
+                    failed.append(batch)
+                    continue
+                try:
+                    outcome = future.result()
+                except BackendError as exc:
+                    failed.append(batch)
+                    if not backend_error:
+                        backend_error = str(exc)
+                        for other in futures:
+                            _ = other.cancel()
+                    continue
+                except SessionFailure as exc:
+                    done.extend(replace(f, reason=str(exc)) for f in batch.findings)
+                    if exc.error:
+                        session_error = session_error or str(exc)
+                    else:
+                        unanswered += 1
+                    continue
+                unanswered += _record(outcome, batch, lanes[batch.level], done, fresh)
+        except KeyboardInterrupt:
+            # leaving the block still waits for running batches, but queued ones never start
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     done.extend(
         replace(f, reason=f"backend error: {backend_error}")
         for batch in failed
