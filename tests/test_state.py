@@ -6,13 +6,14 @@ from unittest.mock import patch
 
 import pytest
 
+from codejury.model import Verdict
 from codejury.state import cache_path, load_cache, save_cache
 from codejury.triage import Judgement
 
 
 def test_round_trip_creates_the_directory(tmp_path: Path) -> None:
     path = cache_path(tmp_path)
-    cache = {"k1": Judgement("r", "ok"), "k2": Judgement("r2", "uncertain", "X")}
+    cache = {"k1": Judgement("r", Verdict.OK), "k2": Judgement("r2", Verdict.UNCERTAIN, "X")}
     save_cache(path, cache)
     assert path == tmp_path / ".codejury" / "cache" / "verdicts.json"
     assert load_cache(path) == cache
@@ -35,13 +36,13 @@ def test_invalid_entries_are_skipped(tmp_path: Path) -> None:
         "worse": 3,
     }
     _ = path.write_text(json.dumps(data), encoding="utf-8")
-    assert load_cache(path) == {"good": Judgement("r", "ok")}
+    assert load_cache(path) == {"good": Judgement("r", Verdict.OK)}
 
 
 def test_entry_without_missing_field_defaults_to_empty(tmp_path: Path) -> None:
     path = tmp_path / "c.json"
     _ = path.write_text(json.dumps({"k": {"reason": "r", "verdict": "ok"}}), encoding="utf-8")
-    assert load_cache(path) == {"k": Judgement("r", "ok")}
+    assert load_cache(path) == {"k": Judgement("r", Verdict.OK)}
 
 
 def test_save_cache_creates_nested_parent_directories(tmp_path: Path) -> None:
@@ -52,9 +53,9 @@ def test_save_cache_creates_nested_parent_directories(tmp_path: Path) -> None:
 
 def test_save_cache_works_when_the_cache_directory_already_exists(tmp_path: Path) -> None:
     path = cache_path(tmp_path)
-    save_cache(path, {"k1": Judgement("r", "ok")})
-    save_cache(path, {"k2": Judgement("r2", "violation")})
-    assert load_cache(path) == {"k2": Judgement("r2", "violation")}
+    save_cache(path, {"k1": Judgement("r", Verdict.OK)})
+    save_cache(path, {"k2": Judgement("r2", Verdict.VIOLATION)})
+    assert load_cache(path) == {"k2": Judgement("r2", Verdict.VIOLATION)}
 
 
 def test_save_cache_writes_a_gitignore_for_the_cache_directory(tmp_path: Path) -> None:
@@ -88,7 +89,7 @@ def test_a_failed_save_warns_and_does_not_raise(
 
     monkeypatch.setattr(tempfile, "mkstemp", boom)
     path = cache_path(tmp_path)
-    save_cache(path, {"k": Judgement("r", "ok")})
+    save_cache(path, {"k": Judgement("r", Verdict.OK)})
     assert "cannot save cache" in capsys.readouterr().err
     assert not path.exists()
 
@@ -114,7 +115,7 @@ def test_concurrent_saves_do_not_collide_on_the_temporary_file(tmp_path: Path) -
 
     def write(n: int) -> None:
         try:
-            save_cache(path, {"k": Judgement(str(n), "ok")})
+            save_cache(path, {"k": Judgement(str(n), Verdict.OK)})
         except OSError as exc:  # pragma: no cover - only runs if the fix regresses
             errors.append(exc)
 

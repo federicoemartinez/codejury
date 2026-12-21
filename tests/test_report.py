@@ -2,7 +2,7 @@ import json
 from collections import Counter
 from typing import cast
 
-from codejury.model import Candidate, Finding, Status
+from codejury.model import Candidate, Finding, Severity, Status
 from codejury.report import Summary, render_host, render_json, render_text
 
 
@@ -10,15 +10,17 @@ def finding(path: str, line: int, status: Status) -> Finding:
     candidate = Candidate(
         source="opengrep", rule_id="r", path=path, start_line=line, end_line=line + 1, message="msg"
     )
-    return Finding(candidate=candidate, prompt="q?", severity="error", status=status, reason="why")
+    return Finding(
+        candidate=candidate, prompt="q?", severity=Severity.ERROR, status=status, reason="why"
+    )
 
 
 SUMMARY = Summary(
     findings=[
-        finding("b.py", 9, "untriaged"),
-        finding("b.py", 3, "untriaged"),
-        finding("a.py", 1, "ok"),
-        finding("c.py", 5, "violation"),
+        finding("b.py", 9, Status.UNTRIAGED),
+        finding("b.py", 3, Status.UNTRIAGED),
+        finding("a.py", 1, Status.OK),
+        finding("c.py", 5, Status.VIOLATION),
     ],
     dropped_without_prompt=Counter({"ruff:F401": 2, "phpstan:x": 1}),
     out_of_scope=4,
@@ -51,7 +53,7 @@ def test_text_groups_by_file_with_worst_status_first() -> None:
 
 def test_files_with_equal_rank_are_sorted_by_path() -> None:
     summary = Summary(
-        findings=[finding("z.py", 1, "ok"), finding("m.py", 1, "ok")],
+        findings=[finding("z.py", 1, Status.OK), finding("m.py", 1, Status.OK)],
         dropped_without_prompt=Counter(),
         out_of_scope=0,
         skipped_sources=[],

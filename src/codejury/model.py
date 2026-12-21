@@ -1,15 +1,38 @@
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
-from typing import Literal, cast
+from typing import cast
 from urllib.parse import unquote, urlparse
 
-type Severity = Literal["error", "warning", "info"]
-type Status = Literal["violation", "ok", "uncertain", "untriaged", "dismissed"]
-type Verdict = Literal["violation", "ok", "uncertain"]
 
-SEVERITIES: tuple[Severity, ...] = ("error", "warning", "info")
-STATUSES: tuple[Status, ...] = ("violation", "uncertain", "untriaged", "ok", "dismissed")
-VERDICTS: tuple[Verdict, ...] = ("violation", "ok", "uncertain")
+class Severity(StrEnum):
+    ERROR = "error"
+    WARNING = "warning"
+    INFO = "info"
+
+
+class Status(StrEnum):
+    VIOLATION = "violation"
+    OK = "ok"
+    UNCERTAIN = "uncertain"
+    UNTRIAGED = "untriaged"
+    DISMISSED = "dismissed"
+
+
+class Verdict(StrEnum):
+    VIOLATION = "violation"
+    OK = "ok"
+    UNCERTAIN = "uncertain"
+
+
+# report ordering, most severe first; deliberately not the Status declaration order above
+STATUSES: tuple[Status, ...] = (
+    Status.VIOLATION,
+    Status.UNCERTAIN,
+    Status.UNTRIAGED,
+    Status.OK,
+    Status.DISMISSED,
+)
 _FIELDS = frozenset({"rule_id", "path", "start_line", "end_line", "message", "prompt", "severity"})
 
 
@@ -38,18 +61,11 @@ class Finding:
     reason: str
 
 
-def severity_or_none(value: str) -> Severity | None:
-    for severity in SEVERITIES:
-        if severity == value:
-            return severity
-    return None
-
-
 def verdict_or_none(value: object) -> Verdict | None:
-    for verdict in VERDICTS:
-        if verdict == value:
-            return verdict
-    return None
+    try:
+        return Verdict(value)
+    except ValueError:
+        return None
 
 
 def normalize_path(raw: str, root: Path) -> str:
@@ -75,10 +91,14 @@ def candidate_from_dict(record: object, *, source: str, root: Path) -> Candidate
     if end < start:
         msg = f"end_line {end} is before start_line {start}"
         raise CandidateError(msg)
-    severity = _text(fields, "severity", required=False)
-    if severity and severity_or_none(severity) is None:
-        msg = f"severity: expected one of {', '.join(SEVERITIES)}, got {severity!r}"
-        raise CandidateError(msg)
+    severity_text = _text(fields, "severity", required=False)
+    severity: Severity | None = None
+    if severity_text:
+        try:
+            severity = Severity(severity_text)
+        except ValueError:
+            msg = f"severity: expected one of {', '.join(Severity)}, got {severity_text!r}"
+            raise CandidateError(msg) from None
     return Candidate(
         source=source,
         rule_id=_text(fields, "rule_id", required=True),
@@ -87,7 +107,7 @@ def candidate_from_dict(record: object, *, source: str, root: Path) -> Candidate
         end_line=end,
         message=_text(fields, "message", required=False),
         prompt=_text(fields, "prompt", required=False) or None,
-        severity=severity_or_none(severity),
+        severity=severity,
     )
 
 

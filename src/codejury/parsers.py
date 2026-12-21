@@ -2,19 +2,21 @@ import json
 from collections.abc import Callable
 from typing import cast
 
+from codejury.model import Severity
+
 type Parser = Callable[[str], object]
 type Record = dict[str, object]
 
 _ESLINT_ERROR = 2
-_SEVERITY_WORDS = {
-    "critical": "error",
-    "error": "error",
-    "high": "error",
-    "medium": "warning",
-    "warning": "warning",
-    "info": "info",
-    "low": "info",
-    "note": "info",
+_SEVERITY_WORDS: dict[str, Severity] = {
+    "critical": Severity.ERROR,
+    "error": Severity.ERROR,
+    "high": Severity.ERROR,
+    "medium": Severity.WARNING,
+    "warning": Severity.WARNING,
+    "info": Severity.INFO,
+    "low": Severity.INFO,
+    "note": Severity.INFO,
 }
 
 
@@ -132,7 +134,9 @@ def parse_eslint(stdout: str) -> list[Record]:
                     "start_line": line,
                     "end_line": message.get("endLine") or line,
                     "message": message.get("message"),
-                    "severity": "error" if message.get("severity") == _ESLINT_ERROR else "warning",
+                    "severity": Severity.ERROR
+                    if message.get("severity") == _ESLINT_ERROR
+                    else Severity.WARNING,
                 }
             )
     return records

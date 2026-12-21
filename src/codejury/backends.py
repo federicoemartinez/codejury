@@ -1,12 +1,13 @@
 import shlex
 import subprocess
 from collections.abc import Callable
-from typing import cast
+from typing import assert_never, cast
 
 import anthropic
 from anthropic.types.beta import BetaMessage
 
-from codejury.config import DEFAULT_MODEL, TriageConfig
+from codejury.config import DEFAULT_MODEL, Backend, TriageConfig
+from codejury.model import Verdict
 from codejury.triage import BackendError, Call, Judge, Prompt, TriageError
 
 _STDERR_LINES = 5
@@ -23,7 +24,7 @@ VERDICTS_SCHEMA: dict[str, object] = {
                 "properties": {
                     "id": {"type": "string"},
                     "reason": {"type": "string"},
-                    "verdict": {"type": "string", "enum": ["violation", "ok", "uncertain"]},
+                    "verdict": {"type": "string", "enum": [member.value for member in Verdict]},
                     "missing": {"type": "string"},
                 },
                 "required": ["id", "reason", "verdict", "missing"],
@@ -37,9 +38,17 @@ VERDICTS_SCHEMA: dict[str, object] = {
 
 
 def make_judge(triage: TriageConfig) -> Judge:
-    if triage.backend == "api":
-        return Judge(api_backend(triage.model), f"api:{triage.model}")
-    return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
+    match triage.backend:
+        case Backend.API:
+            return Judge(api_backend(triage.model), f"api:{triage.model}")
+        case Backend.COMMAND:
+            return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
+        case Backend.NONE | Backend.HOST:
+            # .value!r, not !r: Enum's own repr would show "<Backend.NONE: 'none'>"
+            msg = f"make_judge: no judge for backend {triage.backend.value!r}"
+            raise ValueError(msg)
+        case _:
+            assert_never(triage.backend)
 
 
 def api_backend(model: str, create: Create | None = None) -> Call:

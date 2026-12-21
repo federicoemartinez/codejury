@@ -1,16 +1,25 @@
 import shlex
 from collections import Counter
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import cast
 
 import yaml
 
-from codejury.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
+from codejury.model import Candidate, Finding, Severity, Status
 
 FILES_PLACEHOLDER = "{files}"
 DEFAULT_MODEL = "claude-opus-5"
-BACKENDS: tuple[str, ...] = ("none", "command", "api", "host")
+
+
+class Backend(StrEnum):
+    NONE = "none"
+    COMMAND = "command"
+    API = "api"
+    HOST = "host"
+
+
 _TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
 _RULE_KEYS = frozenset({"match", "severity", "prompt"})
@@ -54,7 +63,7 @@ class RuleConfig:
 
 @dataclass(frozen=True)
 class TriageConfig:
-    backend: str = "none"
+    backend: Backend = Backend.NONE
     command: tuple[str, ...] = ()
     model: str = DEFAULT_MODEL
     max_calls: int = 50
@@ -109,7 +118,7 @@ def load_config(path: Path) -> Config:
 
 
 def check_triage(triage: TriageConfig) -> None:
-    if triage.backend == "command" and not triage.command:
+    if triage.backend == Backend.COMMAND and not triage.command:
         msg = "triage.command: required with backend 'command'"
         raise ConfigError(msg)
 
@@ -126,13 +135,13 @@ def apply_rules(
         if not prompt:
             dropped[f"{candidate.source}:{candidate.rule_id}"] += 1
             continue
-        severity = rule.severity if rule else candidate.severity or "warning"
+        severity = rule.severity if rule else candidate.severity or Severity.WARNING
         findings.append(
             Finding(
                 candidate=candidate,
                 prompt=prompt,
                 severity=severity,
-                status="untriaged",
+                status=Status.UNTRIAGED,
                 reason="no-triage",
             )
         )
@@ -207,12 +216,13 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
         defined = ", ".join(sorted(sources))
         msg = f"{where}.match.source: unknown source {source!r}; defined: {defined}"
         raise ConfigError(msg)
-    severity_text = _text(raw.get("severity", "warning"), f"{where}.severity")
-    severity = severity_or_none(severity_text)
-    if severity is None:
-        expected = ", ".join(SEVERITIES)
+    severity_text = _text(raw.get("severity", Severity.WARNING), f"{where}.severity")
+    try:
+        severity = Severity(severity_text)
+    except ValueError:
+        expected = ", ".join(Severity)
         msg = f"{where}.severity: expected one of {expected}, got {severity_text!r}"
-        raise ConfigError(msg)
+        raise ConfigError(msg) from None
     return RuleConfig(
         rule_id=rule_id,
         source=source,
@@ -225,10 +235,12 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
 def _triage(value: object) -> TriageConfig:
     raw = _mapping(value, "triage")
     _check_keys(raw, _TRIAGE_KEYS, "triage")
-    backend = _text(raw.get("backend", "none"), "triage.backend")
-    if backend not in BACKENDS:
-        msg = f"triage.backend: expected one of {', '.join(BACKENDS)}, got {backend!r}"
-        raise ConfigError(msg)
+    backend_text = _text(raw.get("backend", Backend.NONE), "triage.backend")
+    try:
+        backend = Backend(backend_text)
+    except ValueError:
+        msg = f"triage.backend: expected one of {', '.join(Backend)}, got {backend_text!r}"
+        raise ConfigError(msg) from None
     defaults = TriageConfig()
     result = TriageConfig(
         backend=backend,

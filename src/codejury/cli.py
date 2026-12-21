@@ -2,12 +2,14 @@ import argparse
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
+from enum import StrEnum
 from importlib.metadata import version
 from pathlib import Path
+from typing import assert_never
 
 from codejury.backends import make_judge
 from codejury.config import (
-    BACKENDS,
+    Backend,
     Config,
     ConfigError,
     TriageConfig,
@@ -15,7 +17,7 @@ from codejury.config import (
     check_triage,
     load_config,
 )
-from codejury.model import SEVERITIES, Finding
+from codejury.model import Finding, Severity, Status
 from codejury.report import Summary, render_host, render_json, render_text
 from codejury.scope import Scope, ScopeError, changed_lines, in_scope, resolve_paths
 from codejury.sources import SourceError, collect, prepare
@@ -26,15 +28,29 @@ EXIT_OK = 0
 EXIT_VIOLATIONS = 1
 EXIT_ERROR = 2
 
+DEFAULT_CONFIG_PATH = Path(".codejury.yml")
+
+
+class OutputFormat(StrEnum):
+    TEXT = "text"
+    JSON = "json"
+
+
+class FailOn(StrEnum):
+    ERROR = "error"
+    WARNING = "warning"
+    INFO = "info"
+    NEVER = "never"
+
 
 class ScanArgs(argparse.Namespace):
     command: str = ""
     paths: Sequence[str] = ()
     diff: str | None = None
-    config: Path = Path(".codejury.yml")
-    output_format: str = "text"
+    config: Path = DEFAULT_CONFIG_PATH
+    output_format: str = OutputFormat.TEXT.value
     triage: str | None = None
-    fail_on: str = "error"
+    fail_on: str = FailOn.ERROR.value
     no_cache: bool = False
     max_calls: int | None = None
 
@@ -53,15 +69,22 @@ def build_parser() -> argparse.ArgumentParser:
     _ = scan_parser.add_argument(
         "--diff", metavar="BASE", help="only lines changed since the merge-base with BASE"
     )
-    _ = scan_parser.add_argument("--config", type=Path, default=Path(".codejury.yml"))
+    _ = scan_parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     _ = scan_parser.add_argument(
-        "--format", dest="output_format", choices=("text", "json"), default="text"
+        "--format",
+        dest="output_format",
+        choices=[member.value for member in OutputFormat],
+        default=OutputFormat.TEXT.value,
     )
-    _ = scan_parser.add_argument("--triage", choices=BACKENDS, help="override triage.backend")
+    _ = scan_parser.add_argument(
+        "--triage",
+        choices=[member.value for member in Backend],
+        help="override triage.backend",
+    )
     _ = scan_parser.add_argument(
         "--fail-on",
-        choices=(*SEVERITIES, "never"),
-        default="error",
+        choices=[member.value for member in FailOn],
+        default=FailOn.ERROR.value,
         help="lowest severity of a violation that makes the exit code 1",
     )
     _ = scan_parser.add_argument("--no-cache", action="store_true", help="ignore cached verdicts")
@@ -105,32 +128,41 @@ def scan(args: ScanArgs) -> int:
         skipped_sources=collected.skipped,
         errors=errors,
     )
-    _ = sys.stdout.write(_render(summary, triage, config.context, args.output_format))
+    output_format = OutputFormat(args.output_format)
+    _ = sys.stdout.write(_render(summary, triage, config.context, output_format))
     for error in errors:
         _ = sys.stderr.write(f"codejury: {error}\n")
     if errors:
         return EXIT_ERROR
-    return EXIT_VIOLATIONS if _blocking(findings, args.fail_on) else EXIT_OK
+    return EXIT_VIOLATIONS if _blocking(findings, FailOn(args.fail_on)) else EXIT_OK
 
 
 def _resolve_triage(triage: TriageConfig, args: ScanArgs) -> TriageConfig:
     resolved = replace(
         triage,
-        backend=args.triage or triage.backend,
+        backend=Backend(args.triage) if args.triage else triage.backend,
         max_calls=args.max_calls or triage.max_calls,
     )
     check_triage(resolved)
     return resolved
 
 
-def _render(summary: Summary, triage: TriageConfig, context: str, output_format: str) -> str:
-    if triage.backend == "host":
+def _render(
+    summary: Summary, triage: TriageConfig, context: str, output_format: OutputFormat
+) -> str:
+    if triage.backend == Backend.HOST:
         return render_host(host_instructions(context), host_batches(summary.findings), summary)
-    return render_json(summary) if output_format == "json" else render_text(summary)
+    match output_format:
+        case OutputFormat.JSON:
+            return render_json(summary)
+        case OutputFormat.TEXT:
+            return render_text(summary)
+        case _:
+            assert_never(output_format)
 
 
 def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> tuple[list[Finding], str]:
-    if config.triage.backend in ("none", "host"):
+    if config.triage.backend in (Backend.NONE, Backend.HOST):
         return findings, ""
     path = cache_path(config.root)
     stored = load_cache(path)
@@ -141,8 +173,9 @@ def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> tuple[li
     return result.findings, result.backend_error
 
 
-def _blocking(findings: list[Finding], fail_on: str) -> bool:
-    if fail_on == "never":
+def _blocking(findings: list[Finding], fail_on: FailOn) -> bool:
+    if fail_on == FailOn.NEVER:
         return False
-    limit = SEVERITIES.index(fail_on)
-    return any(f.status == "violation" and SEVERITIES.index(f.severity) <= limit for f in findings)
+    order = list(Severity)
+    limit = order.index(Severity(fail_on))
+    return any(f.status == Status.VIOLATION and order.index(f.severity) <= limit for f in findings)
