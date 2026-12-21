@@ -69,6 +69,10 @@ def api_backend(model: str, create: Create | None = None) -> Call:
                 raise
             msg = f"no Anthropic credentials: {exc}"
             raise BackendError(msg) from exc
+        except anthropic.BadRequestError as exc:
+            # a 400 (e.g. the prompt is too long for the model) only breaks this one batch
+            msg = f"Anthropic API error: {exc}"
+            raise TriageError(msg) from exc
         except anthropic.APIError as exc:
             msg = f"Anthropic API error: {exc}"
             raise BackendError(msg) from exc

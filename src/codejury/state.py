@@ -1,4 +1,7 @@
 import json
+import os
+import sys
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 from typing import cast
@@ -8,7 +11,7 @@ from codejury.triage import Judgement
 
 
 def cache_path(root: Path) -> Path:
-    return root / ".codejury" / "cache.json"
+    return root / ".codejury" / "cache" / "verdicts.json"
 
 
 def load_cache(path: Path) -> dict[str, Judgement]:
@@ -29,8 +32,26 @@ def load_cache(path: Path) -> dict[str, Judgement]:
 
 
 def save_cache(path: Path, cache: dict[str, Judgement]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
     payload = {key: asdict(judgement) for key, judgement in cache.items()}
-    _ = temporary.write_text(json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8")
-    _ = temporary.replace(path)
+    text = json.dumps(payload, indent=1, sort_keys=True)
+    try:
+        _write(path, text)
+    except OSError as exc:
+        # a cache write only costs recomputation next time; it must never fail the run
+        _ = sys.stderr.write(f"codejury: cannot save cache: {exc}\n")
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    gitignore = path.parent / ".gitignore"
+    if not gitignore.exists():
+        _ = gitignore.write_text("*\n", encoding="utf-8")
+    descriptor, raw_name = tempfile.mkstemp(dir=path.parent, prefix=".verdicts-", suffix=".tmp")
+    temporary = Path(raw_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            _ = handle.write(text)
+        _ = temporary.replace(path)
+    except OSError:
+        temporary.unlink()
+        raise

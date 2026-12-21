@@ -222,7 +222,8 @@ lo pide.
 - **Clave (`key`)**: `sha256(backend + modelo, context, prompt de la regla, rango, código enviado en el batch)`. Incluye el código, así que una edición del archivo invalida la entrada. Es correcta por construcción.
 - Solo se guardan `violation | ok | uncertain`.
 - **Almacenamientos**, que se fusionan al leer:
-  - Archivo local `.codejury/cache.json` (gitignored; en CI se persiste con el cache del pipeline).
+  - Archivo local `.codejury/cache/verdicts.json` (el directorio se autoignora con su propio
+    `.gitignore`; en CI se persiste con el cache del pipeline).
   - El estado del comentario sticky del MR (§9), si se usa `--comments`.
 - `--no-cache` ignora ambos al leer (pero escribe igual).
 

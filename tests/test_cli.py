@@ -8,6 +8,7 @@ import pytest
 from gitrepo import commit
 
 from codejury.cli import main
+from codejury.state import cache_path, load_cache
 
 TOOL = """\
 import json
@@ -149,6 +150,20 @@ def test_fail_on_threshold(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert main(["scan", "--fail-on", "warning"]) == 1
 
 
+def test_a_source_error_wins_over_a_blocking_violation(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_LLM))} violation"
+    _ = project(repo, "  broken: {cmd: no-such-tool-xyz, format: sarif}\n")
+    config = (repo / ".codejury.yml").read_text(encoding="utf-8")
+    config += "rules:\n  strict: {match: {source: fake, id: r}, prompt: q, severity: error}\n"
+    config += f"triage: {{backend: command, command: '{llm}'}}\n"
+    _ = commit(repo, {".codejury.yml": config})
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 2
+    assert "violation  error  fake/r" in capsys.readouterr().out
+
+
 def test_cache_avoids_a_second_call(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log = repo / "calls.log"
     judged_project(repo, f"ok {shlex.quote(str(log))}")
@@ -167,6 +182,60 @@ def test_backend_failure_exits_2(
     monkeypatch.chdir(repo)
     assert main(["scan"]) == 2
     assert "exited with 3: quota exceeded" in capsys.readouterr().err
+
+
+FLAKY_LLM = """\
+import json
+import re
+import sys
+
+text = sys.stdin.read()
+if "b.py" in text:
+    sys.stderr.write("down\\n")
+    raise SystemExit(3)
+ids = re.findall(r"id: (f\\d+)", text)
+verdicts = [{"id": i, "reason": "ok", "verdict": "ok", "missing": ""} for i in ids]
+print(json.dumps({"verdicts": verdicts}))
+"""
+
+
+def test_backend_error_reports_partial_results_and_exits_2(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = f"{shlex.quote(sys.executable)} flaky_llm.py"
+    _ = (repo / "tool.py").write_text(TWO_FILES_TOOL, encoding="utf-8")
+    config = (
+        "sources:\n"
+        f"  fake: {{cmd: '{shlex.quote(sys.executable)} tool.py {{files}}', format: hc-json}}\n"
+        f"triage: {{backend: command, command: '{llm}', concurrency: 1}}\n"
+    )
+    _ = commit(
+        repo, {".codejury.yml": config, "flaky_llm.py": FLAKY_LLM, "a.py": "1\n", "b.py": "1\n"}
+    )
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--format", "json"]) == 2
+    captured = capsys.readouterr()
+    findings, summary = parse(captured.out)
+    statuses = {cast("str", f["path"]): cast("str", f["status"]) for f in findings}
+    reasons = {cast("str", f["path"]): cast("str", f["reason"]) for f in findings}
+    assert statuses == {"a.py": "ok", "b.py": "untriaged"}
+    assert "backend error" in reasons["b.py"]
+    errors = cast("list[str]", summary["errors"])
+    assert errors
+    assert "triage: " in errors[0]
+    assert captured.err.startswith("codejury: triage: ")
+    assert "exited with 3: down" in captured.err
+    assert load_cache(cache_path(repo))  # the a.py verdict was still saved
+
+
+def test_every_triage_call_failing_warns_without_changing_the_exit_code(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judged_project(repo, "garbage")
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 0
+    err = capsys.readouterr().err
+    assert err == "codejury: every triage call failed; findings stay untriaged\n"
 
 
 def test_triage_override_and_budget(
@@ -252,7 +321,7 @@ def test_host_mode_prints_json_regardless_of_format(
         "skipped_sources": [],
         "errors": [],
     }
-    assert not (repo / ".codejury" / "cache.json").exists()
+    assert not cache_path(repo).exists()
 
 
 def test_host_override_skips_the_configured_backend_and_the_cache(
@@ -261,7 +330,7 @@ def test_host_override_skips_the_configured_backend_and_the_cache(
     judged_project(repo, "fail")  # a command that would exit 2 if it were ever called
     monkeypatch.chdir(repo)
     assert main(["scan", "--triage", "host"]) == 0
-    assert not (repo / ".codejury" / "cache.json").exists()
+    assert not cache_path(repo).exists()
 
 
 def test_host_mode_exits_2_on_source_errors(

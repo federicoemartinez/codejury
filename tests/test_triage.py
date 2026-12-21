@@ -130,6 +130,38 @@ def test_unreadable_files_stay_untriaged(tmp_path: Path) -> None:
     assert unreadable[0].reason == "cannot read gone.py: No such file or directory"
 
 
+def test_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
+    outside = tmp_path.parent / "evil.py"
+    _ = outside.write_text("x = 1\n", encoding="utf-8")
+    batches, unreadable = build_batches([finding("../evil.py", 1)], tmp_path, TriageConfig())
+    assert batches == []
+    assert unreadable[0].reason == "outside the project: ../evil.py"
+
+
+def test_a_path_outside_the_project_does_not_block_other_paths(tmp_path: Path) -> None:
+    write_lines(tmp_path, "ok.py", 3)
+    findings = [finding("../evil.py", 1), finding("ok.py", 1)]
+    batches, unreadable = build_batches(findings, tmp_path, TriageConfig())
+    assert [b.path for b in batches] == ["ok.py"]
+    assert [f.candidate.path for f in unreadable] == ["../evil.py"]
+
+
+def test_absolute_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
+    batches, unreadable = build_batches([finding("/etc/passwd", 1)], tmp_path, TriageConfig())
+    assert batches == []
+    assert unreadable[0].reason == "outside the project: /etc/passwd"
+
+
+def test_a_symlink_leading_outside_the_project_is_not_read(tmp_path: Path) -> None:
+    outside = tmp_path.parent / "evil.py"
+    _ = outside.write_text("x = 1\n", encoding="utf-8")
+    link = tmp_path / "link.py"
+    link.symlink_to(outside)
+    batches, unreadable = build_batches([finding("link.py", 1)], tmp_path, TriageConfig())
+    assert batches == []
+    assert unreadable[0].reason == "outside the project: link.py"
+
+
 def test_an_unreadable_file_does_not_block_other_paths(tmp_path: Path) -> None:
     write_lines(tmp_path, "ok.py", 3)
     findings = [finding("gone.py", 1), finding("ok.py", 1)]
@@ -288,6 +320,16 @@ def test_parse_verdicts_tolerates_prose_and_fences() -> None:
     }
 
 
+def test_parse_verdicts_skips_an_earlier_brace_with_no_verdicts_key() -> None:
+    text = "The function returns `{}` when empty...\n```json\n" + answer(("f1", "ok")) + "\n```"
+    assert parse_verdicts(text, ["f1"]) == {"f1": Judgement(reason="because", verdict="ok")}
+
+
+def test_parse_verdicts_skips_an_earlier_brace_that_is_not_valid_json() -> None:
+    text = "Looking at `{path: lines}`...\n" + answer(("f1", "ok"))
+    assert parse_verdicts(text, ["f1"]) == {"f1": Judgement(reason="because", verdict="ok")}
+
+
 def test_parse_verdicts_missing_may_be_null() -> None:
     text = json.dumps(
         {"verdicts": [{"id": "f1", "reason": "r", "verdict": "uncertain", "missing": None}]}
@@ -317,6 +359,14 @@ def test_parse_verdicts_rejects_unusable_answers(text: str, error: str) -> None:
         _ = parse_verdicts(text, ["f1", "f2"])
 
 
+def test_parse_verdicts_reports_the_actual_decode_error() -> None:
+    with pytest.raises(
+        TriageError,
+        match=r"^invalid JSON: Expecting property name enclosed in double quotes",
+    ):
+        _ = parse_verdicts("{not json", ["f1"])
+
+
 def test_parse_verdicts_lists_every_missing_id() -> None:
     with pytest.raises(TriageError, match=f"^{re.escape('no verdict for f2, f3')}$"):
         _ = parse_verdicts(answer(("f1", "ok")), ["f1", "f2", "f3"])
@@ -330,38 +380,65 @@ def test_run_applies_verdicts_and_reports_missing_context(tmp_path: Path) -> Non
         prompts.append(prompt)
         return answer(("f1", "uncertain"), missing="Notifier.notify")
 
-    findings, fresh = run([finding("a.py", 2)], Judge(call, "test"), config(tmp_path), {})
-    assert [(f.status, f.reason) for f in findings] == [
+    result = run([finding("a.py", 2)], Judge(call, "test"), config(tmp_path), {})
+    assert [(f.status, f.reason) for f in result.findings] == [
         ("uncertain", "because (missing: Notifier.notify)")
     ]
     assert prompts[0].system == system_prompt("ctx")
-    assert list(fresh.values()) == [Judgement("because", "uncertain", "Notifier.notify")]
+    assert list(result.fresh.values()) == [Judgement("because", "uncertain", "Notifier.notify")]
+    assert result.backend_error == ""
+    assert result.all_invalid is False
 
 
 def test_run_retries_once_then_gives_up(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
     replies = iter(["garbage", answer(("f1", "ok"))])
-    findings, _ = run(
-        [finding("a.py", 1)], Judge(lambda _: next(replies), "t"), config(tmp_path), {}
-    )
-    assert [f.status for f in findings] == ["ok"]
+    result = run([finding("a.py", 1)], Judge(lambda _: next(replies), "t"), config(tmp_path), {})
+    assert [f.status for f in result.findings] == ["ok"]
 
-    findings, fresh = run(
-        [finding("a.py", 1)], Judge(lambda _: "garbage", "t"), config(tmp_path), {}
-    )
-    assert [(f.status, f.reason) for f in findings] == [
+    result = run([finding("a.py", 1)], Judge(lambda _: "garbage", "t"), config(tmp_path), {})
+    assert [(f.status, f.reason) for f in result.findings] == [
         ("untriaged", "invalid response: no JSON object in the response")
     ]
-    assert fresh == {}
+    assert result.fresh == {}
+    assert result.all_invalid is True
+
+
+def test_all_invalid_is_false_when_nothing_was_sent(tmp_path: Path) -> None:
+    result = run([], Judge(lambda _: "garbage", "t"), config(tmp_path), {})
+    assert result.all_invalid is False
+
+
+def test_all_invalid_counts_every_sent_batch_not_just_one(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+    result = run(
+        [finding("a.py", 1, "error"), finding("b.py", 1, "error")],
+        Judge(lambda _: "garbage", "t"),
+        config(tmp_path, concurrency=1),
+        {},
+    )
+    assert result.all_invalid is True
+
+
+def test_all_invalid_is_false_when_at_least_one_batch_succeeds(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+    replies = iter(["garbage", "garbage", answer(("f1", "ok"))])
+    result = run(
+        [finding("a.py", 1, "error"), finding("b.py", 1)],
+        Judge(lambda _: next(replies), "t"),
+        config(tmp_path),
+        {},
+    )
+    assert result.all_invalid is False
 
 
 def test_run_never_attempts_a_batch_more_than_twice(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
     replies = iter(["garbage", "still garbage", answer(("f1", "ok"))])
-    findings, _ = run(
-        [finding("a.py", 1)], Judge(lambda _: next(replies), "t"), config(tmp_path), {}
-    )
-    assert [f.status for f in findings] == ["untriaged"]
+    result = run([finding("a.py", 1)], Judge(lambda _: next(replies), "t"), config(tmp_path), {})
+    assert [f.status for f in result.findings] == ["untriaged"]
     assert next(replies) == answer(("f1", "ok"))
 
 
@@ -377,14 +454,50 @@ def test_run_only_calls_for_the_uncached_findings_in_a_batch(tmp_path: Path) -> 
         ids: list[str] = re.findall(r"id: (f\d+)", prompt.user)
         return answer(*((key, "violation") for key in ids))
 
-    findings, _ = run(
+    result = run(
         [first, second],
         Judge(call, "t"),
         config(tmp_path),
         {cached_key: Judgement("because", "ok")},
     )
-    assert len(findings) == 2
-    assert {(f.candidate.start_line, f.status) for f in findings} == {(1, "ok"), (2, "violation")}
+    assert len(result.findings) == 2
+    assert {(f.candidate.start_line, f.status) for f in result.findings} == {
+        (1, "ok"),
+        (2, "violation"),
+    }
+
+
+def test_duplicate_findings_in_a_batch_all_come_back(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    first = finding("a.py", 1)
+    second = finding("a.py", 1)
+    assert first == second
+
+    def call(prompt: Prompt) -> str:
+        ids: list[str] = re.findall(r"id: (f\d+)", prompt.user)
+        return answer(*((key, "violation") for key in ids))
+
+    result = run([first, second], Judge(call, "t"), config(tmp_path), {})
+    assert len(result.findings) == 2
+    assert [f.status for f in result.findings] == ["violation", "violation"]
+
+
+def test_duplicate_findings_already_cached_both_come_back(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    first = finding("a.py", 1)
+    second = finding("a.py", 1)
+    system = system_prompt("ctx")
+    batch = build_batches([first, second], tmp_path, TriageConfig())[0][0]
+    cached_key = cache_key("t", system, batch, first)
+
+    def unreachable(_: Prompt) -> str:
+        msg = "should be cached"
+        raise AssertionError(msg)
+
+    cache = {cached_key: Judgement("r", "ok")}
+    result = run([first, second], Judge(unreachable, "t"), config(tmp_path), cache)
+    assert len(result.findings) == 2
+    assert [f.status for f in result.findings] == ["ok", "ok"]
 
 
 def test_run_caps_parallel_calls_at_the_configured_concurrency(tmp_path: Path) -> None:
@@ -417,32 +530,83 @@ def test_run_caps_parallel_calls_at_the_configured_concurrency(tmp_path: Path) -
 def test_run_respects_the_call_budget(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
     write_lines(tmp_path, "b.py", 3)
-    findings, _ = run(
+    result = run(
         [finding("a.py", 1, "error"), finding("b.py", 1)],
         Judge(lambda _: answer(("f1", "violation")), "t"),
         config(tmp_path, max_calls=1),
         {},
     )
-    assert sorted((f.candidate.path, f.status, f.reason) for f in findings) == [
+    assert sorted((f.candidate.path, f.status, f.reason) for f in result.findings) == [
         ("a.py", "violation", "because"),
         ("b.py", "untriaged", "budget exhausted"),
     ]
 
 
-def test_backend_errors_stop_the_run(tmp_path: Path) -> None:
+def test_a_backend_error_does_not_raise_and_keeps_completed_results(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+
+    def flaky(prompt: Prompt) -> str:
+        if "a.py" in prompt.user:
+            return answer(("f1", "ok"))
+        msg = "down"
+        raise BackendError(msg)
+
+    result = run(
+        [finding("a.py", 1), finding("b.py", 1)],
+        Judge(flaky, "t"),
+        config(tmp_path, concurrency=1),
+        {},
+    )
+    assert sorted((f.candidate.path, f.status, f.reason) for f in result.findings) == [
+        ("a.py", "ok", "because"),
+        ("b.py", "untriaged", "backend error: down"),
+    ]
+    assert result.backend_error == "down"
+
+
+def test_a_backend_error_cancels_batches_not_yet_started(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+    write_lines(tmp_path, "c.py", 3)
 
     def broken(_: Prompt) -> str:
         msg = "down"
         raise BackendError(msg)
 
-    with pytest.raises(BackendError, match="down"):
-        _ = run([finding("a.py", 1)], Judge(broken, "t"), config(tmp_path), {})
+    findings = [
+        finding("a.py", 1, "error"),
+        finding("b.py", 1, "error"),
+        finding("c.py", 1, "error"),
+    ]
+    # whether b.py/c.py are cancelled or run and fail themselves, every finding not
+    # judged before the error ends up untriaged with the same backend error reason
+    result = run(findings, Judge(broken, "t"), config(tmp_path, concurrency=1), {})
+    assert [f.reason for f in result.findings] == ["backend error: down"] * 3
+    assert result.backend_error == "down"
+
+
+def test_a_second_backend_error_does_not_override_the_first(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+    # a barrier guarantees both batches are already running (and so cannot be cancelled)
+    # before either raises, so both reach the "except BackendError" branch
+    barrier = threading.Barrier(2)
+
+    def broken(_prompt: Prompt) -> str:
+        _ = barrier.wait()
+        msg = "down"
+        raise BackendError(msg)
+
+    findings = [finding("a.py", 1, "error"), finding("b.py", 1, "error")]
+    result = run(findings, Judge(broken, "t"), config(tmp_path, concurrency=2), {})
+    assert result.backend_error == "down"
+    assert [f.reason for f in result.findings] == ["backend error: down"] * 2
 
 
 def test_cached_verdicts_skip_the_call_and_the_budget(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
-    first, fresh = run(
+    first = run(
         [finding("a.py", 1)], Judge(lambda _: answer(("f1", "ok")), "t"), config(tmp_path), {}
     )
 
@@ -450,11 +614,27 @@ def test_cached_verdicts_skip_the_call_and_the_budget(tmp_path: Path) -> None:
         msg = "should be cached"
         raise AssertionError(msg)
 
-    again, more = run(
-        [finding("a.py", 1)], Judge(unreachable, "t"), config(tmp_path, max_calls=1), fresh
+    again = run(
+        [finding("a.py", 1)], Judge(unreachable, "t"), config(tmp_path, max_calls=1), first.fresh
     )
-    assert again == first
-    assert more == {}
+    assert again.findings == first.findings
+    assert again.fresh == {}
+
+
+def test_a_changed_question_invalidates_the_cache(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    original = finding("a.py", 1)
+    system = system_prompt("ctx")
+    batch = build_batches([original], tmp_path, TriageConfig())[0][0]
+    stale_key = cache_key("t", system, batch, original)
+    cache = {stale_key: Judgement("old reason", "ok")}
+
+    changed = replace(original, prompt="a different question?")
+    result = run(
+        [changed], Judge(lambda _: answer(("f1", "violation")), "t"), config(tmp_path), cache
+    )
+    assert [f.status for f in result.findings] == ["violation"]
+    assert result.fresh  # the rule's new prompt produced a fresh call, not the stale cache hit
 
 
 def test_cache_key_changes_with_what_was_judged() -> None:

@@ -1,7 +1,7 @@
 import hashlib
 import json
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
@@ -50,6 +50,14 @@ class TriageError(ValueError):
 
 class BackendError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Result:
+    findings: list[Finding]
+    fresh: dict[str, Judgement]
+    backend_error: str = ""
+    all_invalid: bool = False
 
 
 def _guidance(context: str) -> str:
@@ -126,37 +134,82 @@ def host_batches(findings: list[Finding]) -> list[dict[str, object]]:
 
 def run(
     findings: list[Finding], judge: Judge, config: Config, cache: dict[str, Judgement]
-) -> tuple[list[Finding], dict[str, Judgement]]:
+) -> Result:
     system = system_prompt(config.context)
     batches, done = build_batches(findings, config.root, config.triage)
+    sent, resolved = _collect_pending(
+        batches, judge.backend_id, system, cache, config.triage.max_calls
+    )
+    done.extend(resolved)
+    fresh, backend_error, invalid = _run_batches(
+        sent, judge, system, config.triage.concurrency, done
+    )
+    all_invalid = bool(sent) and not backend_error and invalid == len(sent)
+    return Result(findings=done, fresh=fresh, backend_error=backend_error, all_invalid=all_invalid)
+
+
+def _collect_pending(
+    batches: list[Batch], backend_id: str, system: str, cache: dict[str, Judgement], max_calls: int
+) -> tuple[list[Batch], list[Finding]]:
     pending: list[Batch] = []
+    resolved: list[Finding] = []
     for batch in batches:
-        keys = {f: cache_key(judge.backend_id, system, batch, f) for f in batch.findings}
-        done.extend(_apply(f, cache[key]) for f, key in keys.items() if key in cache)
-        rest = tuple(f for f, key in keys.items() if key not in cache)
+        keys = [cache_key(backend_id, system, batch, f) for f in batch.findings]
+        rest: list[Finding] = []
+        for finding, key in zip(batch.findings, keys, strict=True):
+            if key in cache:
+                resolved.append(_apply(finding, cache[key]))
+            else:
+                rest.append(finding)
         if rest:
-            pending.append(replace(batch, findings=rest))
-    sent = pending[: config.triage.max_calls]
-    done.extend(
+            pending.append(replace(batch, findings=tuple(rest)))
+    sent = pending[:max_calls]
+    resolved.extend(
         replace(f, reason="budget exhausted")
-        for batch in pending[config.triage.max_calls :]
+        for batch in pending[max_calls:]
         for f in batch.findings
     )
+    return sent, resolved
 
-    def judge_one(batch: Batch) -> dict[Finding, Judgement] | str:
-        return _ask(batch, judge.call, system)
 
-    with ThreadPoolExecutor(max_workers=config.triage.concurrency) as pool:
-        outcomes = list(pool.map(judge_one, sent))
+def _run_batches(
+    sent: list[Batch], judge: Judge, system: str, concurrency: int, done: list[Finding]
+) -> tuple[dict[str, Judgement], str, int]:
     fresh: dict[str, Judgement] = {}
-    for batch, outcome in zip(sent, outcomes, strict=True):
-        for f in batch.findings:
+    backend_error = ""
+    invalid = 0
+    failed: list[Batch] = []
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futures = {pool.submit(_ask, batch, judge.call, system): batch for batch in sent}
+        for future in as_completed(futures):
+            batch = futures[future]
+            if future.cancelled():
+                failed.append(batch)
+                continue
+            try:
+                outcome = future.result()
+            except BackendError as exc:
+                failed.append(batch)
+                if not backend_error:
+                    backend_error = str(exc)
+                    for other in futures:
+                        _ = other.cancel()
+                continue
             if isinstance(outcome, str):
-                done.append(replace(f, reason=f"invalid response: {outcome}"))
+                invalid += 1
+                done.extend(
+                    replace(f, reason=f"invalid response: {outcome}") for f in batch.findings
+                )
             else:
-                done.append(_apply(f, outcome[f]))
-                fresh[cache_key(judge.backend_id, system, batch, f)] = outcome[f]
-    return done, fresh
+                for finding, judgement in zip(batch.findings, outcome, strict=True):
+                    done.append(_apply(finding, judgement))
+                    fresh[cache_key(judge.backend_id, system, batch, finding)] = judgement
+    done.extend(
+        replace(f, reason=f"backend error: {backend_error}")
+        for batch in failed
+        for f in batch.findings
+    )
+    return fresh, backend_error, invalid
 
 
 def build_batches(
@@ -167,9 +220,14 @@ def build_batches(
         by_path.setdefault(finding.candidate.path, []).append(finding)
     batches: list[Batch] = []
     unreadable: list[Finding] = []
+    root = root.resolve()
     for path, group in by_path.items():
+        full = (root / path).resolve()
+        if not full.is_relative_to(root):
+            unreadable.extend(replace(f, reason=f"outside the project: {path}") for f in group)
+            continue
         try:
-            lines = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError as exc:
             reason = f"cannot read {path}: {exc.strerror or exc}"
             unreadable.extend(replace(f, reason=reason) for f in group)
@@ -193,21 +251,9 @@ def render_prompt(system: str, batch: Batch, ids: dict[str, Finding]) -> Prompt:
 
 
 def parse_verdicts(text: str, ids: list[str]) -> dict[str, Judgement]:
-    start = text.find("{")
-    if start < 0:
-        msg = "no JSON object in the response"
-        raise TriageError(msg)
-    try:
-        data = cast("object", json.JSONDecoder().raw_decode(text, start)[0])
-    except json.JSONDecodeError as exc:
-        msg = f"invalid JSON: {exc}"
-        raise TriageError(msg) from exc
-    entries = cast("dict[str, object]", data).get("verdicts") if isinstance(data, dict) else None
-    if not isinstance(entries, list):
-        msg = 'expected {"verdicts": [...]}'
-        raise TriageError(msg)
+    entries = _verdicts_entries(text)
     judgements: dict[str, Judgement] = {}
-    for entry in cast("list[object]", entries):
+    for entry in entries:
         key, judgement = _judgement(entry)
         if key not in ids or key in judgements:
             msg = f"unexpected or repeated id {key!r}"
@@ -220,6 +266,31 @@ def parse_verdicts(text: str, ids: list[str]) -> dict[str, Judgement]:
     return judgements
 
 
+def _verdicts_entries(text: str) -> list[object]:
+    positions = [index for index, char in enumerate(text) if char == "{"]
+    if not positions:
+        msg = "no JSON object in the response"
+        raise TriageError(msg)
+    first_error: json.JSONDecodeError | None = None
+    any_object = False
+    for start in positions:
+        try:
+            # a "{" always opens a JSON object, so a successful decode is always a dict
+            data = cast("dict[str, object]", json.JSONDecoder().raw_decode(text, start)[0])
+        except json.JSONDecodeError as exc:
+            first_error = first_error or exc
+            continue
+        any_object = True
+        entries = data.get("verdicts")
+        if isinstance(entries, list):
+            return cast("list[object]", entries)
+    if any_object:
+        msg = 'expected {"verdicts": [...]}'
+        raise TriageError(msg)
+    msg = f"invalid JSON: {first_error}"
+    raise TriageError(msg) from first_error
+
+
 def cache_key(backend_id: str, system: str, batch: Batch, finding: Finding) -> str:
     c = finding.candidate
     material = [backend_id, system, batch.path, batch.code, c.source, c.rule_id]
@@ -227,7 +298,7 @@ def cache_key(backend_id: str, system: str, batch: Batch, finding: Finding) -> s
     return hashlib.sha256(json.dumps(material).encode()).hexdigest()
 
 
-def _ask(batch: Batch, call: Call, system: str) -> dict[Finding, Judgement] | str:
+def _ask(batch: Batch, call: Call, system: str) -> list[Judgement] | str:
     ids = {f"f{index}": finding for index, finding in enumerate(batch.findings, 1)}
     prompt = render_prompt(system, batch, ids)
     error = ""
@@ -237,7 +308,7 @@ def _ask(batch: Batch, call: Call, system: str) -> dict[Finding, Judgement] | st
         except TriageError as exc:
             error = str(exc)
         else:
-            return {finding: judgements[key] for key, finding in ids.items()}
+            return [judgements[key] for key in ids]
     return error
 
 
