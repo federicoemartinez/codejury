@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>
+.b{fill:none;stroke:#1e293b;stroke-width:9;stroke-linecap:round;stroke-linejoin:round}.g{fill:#d97706}
+@media (prefers-color-scheme:dark){.b{stroke:#e2e8f0}.g{fill:#f59e0b}}
+</style>
+<path class="b" d="M42 18C30 18 30 26 30 36V52C30 58 26 64 16 64C26 64 30 70 30 76V92C30 102 30 110 42 110"/>
+<path class="b" d="M86 18C98 18 98 26 98 36V52C98 58 102 64 112 64C102 64 98 70 98 76V92C98 102 98 110 86 110"/>
+<g class="g" transform="translate(66 62) rotate(-45) scale(.82) translate(0 -12)">
+<rect x="-17" y="-8" width="34" height="16" rx="3"/>
+<rect x="-21" y="-12" width="8" height="24" rx="2.5"/>
+<rect x="13" y="-12" width="8" height="24" rx="2.5"/>
+<rect x="-3.5" y="8" width="7" height="36" rx="3.5"/>
+</g>
+</svg>

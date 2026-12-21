@@ -1,4 +1,4 @@
-# codejury
+<p align="center"><img src="docs/logo-wordmark.svg" alt="codejury" width="360"></p>
 
 Static heuristics find candidates; an LLM triages them against project-specific rules.
 
