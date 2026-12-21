@@ -49,7 +49,7 @@ class Judgement:
 @dataclass(frozen=True)
 class Batch:
     path: str
-    # one-shot: the numbered code sent; agent-session: the whole file, only hashed for the cache
+    # one-shot: code sent; agent-session: the file; each candidate's lines and index key the cache
     code: str
     findings: tuple[Finding, ...]
     level: TriageLevel = TriageLevel.ONE_SHOT

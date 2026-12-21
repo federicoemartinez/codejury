@@ -206,9 +206,10 @@ Exit codes:
 Things to set up:
 
 - **Cache.** Verdicts are stored in `.codejury/cache/`, which writes its own
-  `.gitignore`. A verdict is reused as long as the code sent, the rule's question, the
-  `context` and the backend stay the same, so a re-run only pays for what changed. Keep
-  that directory between runs with your CI cache.
+  `.gitignore`. A verdict is reused as long as the code sent (for `agent-session`, the
+  candidate's own lines), the rule's question, the `context` and the backend stay the
+  same, so a re-run only pays for what changed. Keep that directory between runs with
+  your CI cache.
 - **Budget.** `triage.max_calls` (default 50) caps LLM calls per run. Whatever doesn't fit
   is reported as `untriaged`, with the reason.
 - **Pull requests from forks.** They don't get secrets. Run them with `--triage none`: the
@@ -223,7 +224,7 @@ Each finding has one of these statuses:
 | `violation` | The judge says the code breaks the rule. |
 | `uncertain` | The judge couldn't decide from the code it saw. The reason says what it would need. |
 | `ok` | Not a violation. The reason stays in the report, so you can check it. |
-| `untriaged` | No verdict, and the reason says why: triage is off, the budget ran out, or the model answered with invalid output twice. |
+| `untriaged` | No verdict, and the reason says why: triage is off, the budget ran out, the model answered with invalid output (twice for one-shot, once for an agent session), or an agent session timed out or failed. |
 
 Each finding also shows the level it was assigned (`one-shot` or `agent-session` in parentheses after the rule;
 `triage` in the JSON output).
