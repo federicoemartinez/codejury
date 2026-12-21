@@ -128,7 +128,9 @@ sources:
     format: opengrep-json
 
 triage:
-  backend: api   # reads ANTHROPIC_API_KEY
+  default: one-shot
+  one-shot:
+    backend: api   # reads ANTHROPIC_API_KEY
 ```
 
 Put rules like the one above in `.codejury/rules/`. Start without an LLM to see what your
@@ -137,7 +139,7 @@ patterns catch:
     codejury scan --triage none
 
 Every candidate is listed as `untriaged`. Once the patterns catch what you expect, drop
-`--triage none` and let the configured backend judge them.
+`--triage none` and let the configured judge decide.
 
 ## Using it in your pipeline
 
@@ -321,20 +323,47 @@ rules:
 
 When neither the rule nor the tool sets a severity, it defaults to `warning`.
 
+A `rules:` entry can also set `triage`, the level its candidates are judged at (see below).
+
 ### `triage`
+
+Each candidate is judged at one of these levels:
+
+| Level | What happens |
+|---|---|
+| `none` | No LLM. The candidate is listed as `untriaged`. |
+| `one-shot` | One LLM call per batch of candidates from the same file, with the file (or windows of it) in the prompt. |
+
+A rule picks its level with the `triage` key of its `rules:` entry, and every other rule gets
+`triage.default`. `--triage` on the command line sets the level of every candidate for one
+run, or `--triage host` hands them all to your coding agent.
+
+```yaml
+triage:
+  default: one-shot
+  one-shot:
+    backend: api
+```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `backend` | `none` | `none`: no LLM, everything stays `untriaged`. `api`: the Anthropic API, using `ANTHROPIC_API_KEY`. `command`: any CLI that reads a prompt on stdin, such as `claude -p` or [`llm`](https://llm.datasette.io/). `host`: print JSON for a coding agent. |
+| `default` | `none` | Level for rules that don't set one. |
+| `max_calls` | `50` | LLM calls per run, all levels together. |
+| `concurrency` | `4` | Calls in flight at once. |
+| `one-shot` | | The one-shot judge, below. Required when `default`, a rule or `--triage` uses `one-shot`. |
+
+`one-shot`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `backend` | | Required. `api`: the Anthropic API, using `ANTHROPIC_API_KEY`. `command`: any CLI that reads a prompt on stdin, such as `claude -p` or [`llm`](https://llm.datasette.io/). |
 | `model` | `claude-opus-5` | Model for `api`. |
 | `command` | | Command for `command`. codejury finds the JSON answer anywhere in its output, so text around it is fine. |
-| `max_calls` | `50` | LLM calls per run. |
 | `max_candidates_per_call` | `15` | Candidates from the same file judged in one call. |
 | `max_file_lines` | `800` | Files up to this length are sent whole. Longer files are sent as windows around each candidate. |
 | `context_lines` | `20` | Lines on each side of a candidate in those windows. |
-| `concurrency` | `4` | Calls in flight at once. |
 
-`--triage` and `--max-calls` override these on the command line.
+`--max-calls` overrides `max_calls` on the command line.
 
 Code is only sent to the backend you configure, and the default sends nothing. If you use
 a provider's free tier, read its data terms first: some providers train on free-tier

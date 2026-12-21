@@ -9,15 +9,13 @@ from typing import assert_never
 
 from codejury.backends import make_judge
 from codejury.config import (
-    Backend,
     Config,
     ConfigError,
-    TriageConfig,
     apply_rules,
-    check_triage,
     load_config,
+    require_judge,
 )
-from codejury.model import Finding, Severity, Status
+from codejury.model import Finding, Severity, Status, TriageLevel
 from codejury.report import Summary, render_host, render_json, render_text
 from codejury.scope import Scope, ScopeError, changed_lines, in_scope, resolve_paths
 from codejury.sources import SourceError, collect, prepare
@@ -41,6 +39,12 @@ class FailOn(StrEnum):
     WARNING = "warning"
     INFO = "info"
     NEVER = "never"
+
+
+class TriageOverride(StrEnum):
+    NONE = "none"
+    HOST = "host"
+    ONE_SHOT = "one-shot"
 
 
 class ScanArgs(argparse.Namespace):
@@ -78,8 +82,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _ = scan_parser.add_argument(
         "--triage",
-        choices=[member.value for member in Backend],
-        help="override triage.backend",
+        choices=[member.value for member in TriageOverride],
+        help="judge every candidate at this level, or hand them to the host agent",
     )
     _ = scan_parser.add_argument(
         "--fail-on",
@@ -111,15 +115,22 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def scan(args: ScanArgs) -> int:
     config = load_config(args.config)
+    override = TriageOverride(args.triage) if args.triage else None
+    forced = _forced_level(override)
+    if forced is not None:
+        require_judge(config.triage, forced, "--triage")
     scope = Scope(
         paths=resolve_paths(list(args.paths), config.root),
         changed=None if args.diff is None else changed_lines(config.root, args.diff),
     )
     collected = collect(prepare(config), scope, config.root)
     kept = [candidate for candidate in collected.candidates if in_scope(candidate, scope)]
-    findings, dropped = apply_rules(kept, config.rules)
-    triage = _resolve_triage(config.triage, args)
-    findings, triage_error = _triage(findings, replace(config, triage=triage), args)
+    findings, dropped = apply_rules(kept, config.rules, config.triage.default, forced)
+    host = override == TriageOverride.HOST
+    triage_error = ""
+    if not host:
+        triage = replace(config.triage, max_calls=args.max_calls or config.triage.max_calls)
+        findings, triage_error = _triage(findings, replace(config, triage=triage), args)
     errors = [*collected.errors, *([f"triage: {triage_error}"] if triage_error else [])]
     summary = Summary(
         findings=findings,
@@ -129,7 +140,7 @@ def scan(args: ScanArgs) -> int:
         errors=errors,
     )
     output_format = OutputFormat(args.output_format)
-    _ = sys.stdout.write(_render(summary, triage, config.context, output_format))
+    _ = sys.stdout.write(_render(summary, config.context, output_format, host=host))
     for error in errors:
         _ = sys.stderr.write(f"codejury: {error}\n")
     if errors:
@@ -137,20 +148,20 @@ def scan(args: ScanArgs) -> int:
     return EXIT_VIOLATIONS if _blocking(findings, FailOn(args.fail_on)) else EXIT_OK
 
 
-def _resolve_triage(triage: TriageConfig, args: ScanArgs) -> TriageConfig:
-    resolved = replace(
-        triage,
-        backend=Backend(args.triage) if args.triage else triage.backend,
-        max_calls=args.max_calls or triage.max_calls,
-    )
-    check_triage(resolved)
-    return resolved
+def _forced_level(override: TriageOverride | None) -> TriageLevel | None:
+    match override:
+        case None | TriageOverride.HOST:
+            return None
+        case TriageOverride.NONE:
+            return TriageLevel.NONE
+        case TriageOverride.ONE_SHOT:
+            return TriageLevel.ONE_SHOT
+        case _:
+            assert_never(override)
 
 
-def _render(
-    summary: Summary, triage: TriageConfig, context: str, output_format: OutputFormat
-) -> str:
-    if triage.backend == Backend.HOST:
+def _render(summary: Summary, context: str, output_format: OutputFormat, *, host: bool) -> str:
+    if host:
         return render_host(host_instructions(context), host_batches(summary.findings), summary)
     match output_format:
         case OutputFormat.JSON:
@@ -162,11 +173,12 @@ def _render(
 
 
 def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> tuple[list[Finding], str]:
-    if config.triage.backend in (Backend.NONE, Backend.HOST):
+    one_shot = config.triage.one_shot
+    if one_shot is None or all(f.level != TriageLevel.ONE_SHOT for f in findings):
         return findings, ""
     path = cache_path(config.root)
     stored = load_cache(path)
-    result = run(findings, make_judge(config.triage), config, {} if args.no_cache else stored)
+    result = run(findings, make_judge(one_shot), config, {} if args.no_cache else stored)
     save_cache(path, stored | result.fresh)
     if result.all_invalid:
         _ = sys.stderr.write("codejury: every triage call failed; findings stay untriaged\n")

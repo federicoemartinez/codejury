@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from codejury.config import Config, TriageConfig
-from codejury.model import Candidate, Finding, Severity, Status, Verdict
+from codejury.config import Config, OneShotConfig, TriageConfig
+from codejury.model import Candidate, Finding, Severity, Status, TriageLevel, Verdict
 from codejury.triage import (
     BackendError,
     Batch,
@@ -39,6 +39,7 @@ def finding(
         severity=severity,
         status=Status.UNTRIAGED,
         reason="no-triage",
+        level=TriageLevel.ONE_SHOT,
     )
 
 
@@ -53,9 +54,10 @@ def answer(*verdicts: tuple[str, str], missing: str = "") -> str:
     )
 
 
-def config(root: Path, **limits: int) -> Config:
-    # TriageConfig(**limits) would type-check `limits` values against `backend: str` too
-    triage = replace(TriageConfig(), **limits)
+def config(root: Path, *, max_calls: int = 50, concurrency: int = 4, **limits: int) -> Config:
+    # OneShotConfig(**limits) would type-check `limits` values against `backend` too
+    one_shot = replace(OneShotConfig(), **limits)
+    triage = TriageConfig(max_calls=max_calls, concurrency=concurrency, one_shot=one_shot)
     return Config(root=root, context="ctx", sources=(), rules=(), triage=triage)
 
 
@@ -94,7 +96,7 @@ def test_system_prompt_exact_text() -> None:
 
 def test_small_files_are_sent_whole_and_numbered(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
-    batches, unreadable = build_batches([finding("a.py", 2)], tmp_path, TriageConfig())
+    batches, unreadable = build_batches([finding("a.py", 2)], tmp_path, OneShotConfig())
     assert unreadable == []
     assert batches == [
         Batch(
@@ -108,7 +110,7 @@ def test_small_files_are_sent_whole_and_numbered(tmp_path: Path) -> None:
 def test_large_files_are_sent_as_merged_windows(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 100)
     findings = [finding("a.py", 10), finding("a.py", 12), finding("a.py", 50, end=51)]
-    limits = TriageConfig(max_file_lines=20, context_lines=1)
+    limits = OneShotConfig(max_file_lines=20, context_lines=1)
     [batch], _ = build_batches(findings, tmp_path, limits)
     numbers = [line.split()[0] for line in batch.code.splitlines()]
     assert numbers == ["9", "10", "11", "12", "13", "...", "49", "50", "51", "52"]
@@ -123,12 +125,12 @@ def test_batches_are_chunked_and_most_severe_first(tmp_path: Path) -> None:
         finding("a.py", 3),
         finding("b.py", 1, Severity.ERROR),
     ]
-    batches, _ = build_batches(findings, tmp_path, TriageConfig(max_candidates_per_call=2))
+    batches, _ = build_batches(findings, tmp_path, OneShotConfig(max_candidates_per_call=2))
     assert [(b.path, len(b.findings)) for b in batches] == [("b.py", 1), ("a.py", 2), ("a.py", 1)]
 
 
 def test_unreadable_files_stay_untriaged(tmp_path: Path) -> None:
-    batches, unreadable = build_batches([finding("gone.py", 1)], tmp_path, TriageConfig())
+    batches, unreadable = build_batches([finding("gone.py", 1)], tmp_path, OneShotConfig())
     assert batches == []
     assert [f.status for f in unreadable] == ["untriaged"]
     assert unreadable[0].reason == "cannot read gone.py: No such file or directory"
@@ -137,7 +139,7 @@ def test_unreadable_files_stay_untriaged(tmp_path: Path) -> None:
 def test_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
     outside = tmp_path.parent / "evil.py"
     _ = outside.write_text("x = 1\n", encoding="utf-8")
-    batches, unreadable = build_batches([finding("../evil.py", 1)], tmp_path, TriageConfig())
+    batches, unreadable = build_batches([finding("../evil.py", 1)], tmp_path, OneShotConfig())
     assert batches == []
     assert unreadable[0].reason == "outside the project: ../evil.py"
 
@@ -145,13 +147,13 @@ def test_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
 def test_a_path_outside_the_project_does_not_block_other_paths(tmp_path: Path) -> None:
     write_lines(tmp_path, "ok.py", 3)
     findings = [finding("../evil.py", 1), finding("ok.py", 1)]
-    batches, unreadable = build_batches(findings, tmp_path, TriageConfig())
+    batches, unreadable = build_batches(findings, tmp_path, OneShotConfig())
     assert [b.path for b in batches] == ["ok.py"]
     assert [f.candidate.path for f in unreadable] == ["../evil.py"]
 
 
 def test_absolute_paths_outside_the_project_are_not_read(tmp_path: Path) -> None:
-    batches, unreadable = build_batches([finding("/etc/passwd", 1)], tmp_path, TriageConfig())
+    batches, unreadable = build_batches([finding("/etc/passwd", 1)], tmp_path, OneShotConfig())
     assert batches == []
     assert unreadable[0].reason == "outside the project: /etc/passwd"
 
@@ -161,7 +163,7 @@ def test_a_symlink_leading_outside_the_project_is_not_read(tmp_path: Path) -> No
     _ = outside.write_text("x = 1\n", encoding="utf-8")
     link = tmp_path / "link.py"
     link.symlink_to(outside)
-    batches, unreadable = build_batches([finding("link.py", 1)], tmp_path, TriageConfig())
+    batches, unreadable = build_batches([finding("link.py", 1)], tmp_path, OneShotConfig())
     assert batches == []
     assert unreadable[0].reason == "outside the project: link.py"
 
@@ -169,21 +171,21 @@ def test_a_symlink_leading_outside_the_project_is_not_read(tmp_path: Path) -> No
 def test_an_unreadable_file_does_not_block_other_paths(tmp_path: Path) -> None:
     write_lines(tmp_path, "ok.py", 3)
     findings = [finding("gone.py", 1), finding("ok.py", 1)]
-    batches, unreadable = build_batches(findings, tmp_path, TriageConfig())
+    batches, unreadable = build_batches(findings, tmp_path, OneShotConfig())
     assert [b.path for b in batches] == ["ok.py"]
     assert [f.candidate.path for f in unreadable] == ["gone.py"]
 
 
 def test_invalid_utf8_bytes_are_replaced_not_rejected(tmp_path: Path) -> None:
     _ = (tmp_path / "a.py").write_bytes(b"line \xff\xfe\n")
-    batches, unreadable = build_batches([finding("a.py", 1)], tmp_path, TriageConfig())
+    batches, unreadable = build_batches([finding("a.py", 1)], tmp_path, OneShotConfig())
     assert unreadable == []
     assert "�" in batches[0].code
 
 
 def test_whole_file_is_used_up_to_the_exact_line_limit(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 5)
-    limits = TriageConfig(max_file_lines=5, context_lines=0)
+    limits = OneShotConfig(max_file_lines=5, context_lines=0)
     [batch], _ = build_batches([finding("a.py", 5)], tmp_path, limits)
     numbers = [line.split()[0] for line in batch.code.splitlines()]
     assert numbers == ["1", "2", "3", "4", "5"]
@@ -191,7 +193,7 @@ def test_whole_file_is_used_up_to_the_exact_line_limit(tmp_path: Path) -> None:
 
 def test_windows_merge_exactly_adjacent_spans(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 10)
-    limits = TriageConfig(max_file_lines=1, context_lines=0)
+    limits = OneShotConfig(max_file_lines=1, context_lines=0)
     findings = [finding("a.py", 3), finding("a.py", 4)]
     [batch], _ = build_batches(findings, tmp_path, limits)
     numbers = [line.split()[0] for line in batch.code.splitlines()]
@@ -200,7 +202,7 @@ def test_windows_merge_exactly_adjacent_spans(tmp_path: Path) -> None:
 
 def test_windows_do_not_merge_across_a_gap(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 10)
-    limits = TriageConfig(max_file_lines=1, context_lines=0)
+    limits = OneShotConfig(max_file_lines=1, context_lines=0)
     findings = [finding("a.py", 3), finding("a.py", 5)]
     [batch], _ = build_batches(findings, tmp_path, limits)
     numbers = [line.split()[0] for line in batch.code.splitlines()]
@@ -209,7 +211,7 @@ def test_windows_do_not_merge_across_a_gap(tmp_path: Path) -> None:
 
 def test_window_does_not_start_before_line_one(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 10)
-    limits = TriageConfig(max_file_lines=1, context_lines=1)
+    limits = OneShotConfig(max_file_lines=1, context_lines=1)
     [batch], _ = build_batches([finding("a.py", 1)], tmp_path, limits)
     numbers = [line.split()[0] for line in batch.code.splitlines()]
     assert numbers == ["1", "2"]
@@ -454,7 +456,7 @@ def test_run_only_calls_for_the_uncached_findings_in_a_batch(tmp_path: Path) -> 
     first = finding("a.py", 1)
     second = finding("a.py", 2)
     system = system_prompt("ctx")
-    batch = build_batches([first, second], tmp_path, TriageConfig())[0][0]
+    batch = build_batches([first, second], tmp_path, OneShotConfig())[0][0]
     cached_key = cache_key("t", system, batch, first)
 
     def call(prompt: Prompt) -> str:
@@ -494,7 +496,7 @@ def test_duplicate_findings_already_cached_both_come_back(tmp_path: Path) -> Non
     first = finding("a.py", 1)
     second = finding("a.py", 1)
     system = system_prompt("ctx")
-    batch = build_batches([first, second], tmp_path, TriageConfig())[0][0]
+    batch = build_batches([first, second], tmp_path, OneShotConfig())[0][0]
     cached_key = cache_key("t", system, batch, first)
 
     def unreachable(_: Prompt) -> str:
@@ -632,7 +634,7 @@ def test_a_changed_question_invalidates_the_cache(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
     original = finding("a.py", 1)
     system = system_prompt("ctx")
-    batch = build_batches([original], tmp_path, TriageConfig())[0][0]
+    batch = build_batches([original], tmp_path, OneShotConfig())[0][0]
     stale_key = cache_key("t", system, batch, original)
     cache = {stale_key: Judgement("old reason", Verdict.OK)}
 
@@ -654,3 +656,25 @@ def test_cache_key_changes_with_what_was_judged() -> None:
         "t", "S", Batch("a.py", "    1  y", batch.findings), finding("a.py", 1)
     )
     assert base != cache_key("t", "S", batch, finding("a.py", 1, end=2))
+    other_level = replace(finding("a.py", 1), level=TriageLevel.NONE)
+    assert base != cache_key("t", "S", batch, other_level)
+
+
+def unreachable(_: Prompt) -> str:
+    msg = "should not be called"
+    raise AssertionError(msg)
+
+
+def test_run_passes_findings_of_other_levels_through_untouched(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    skipped = replace(finding("a.py", 1), level=TriageLevel.NONE)
+    result = run([skipped], Judge(unreachable, "t"), config(tmp_path), {})
+    assert result.findings == [skipped]
+    assert result.fresh == {}
+
+
+def test_run_without_a_one_shot_block_judges_nothing(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    bare = replace(config(tmp_path), triage=TriageConfig())
+    result = run([finding("a.py", 1)], Judge(unreachable, "t"), bare, {})
+    assert result.findings == [finding("a.py", 1)]

@@ -6,8 +6,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
-from codejury.config import Config, TriageConfig
-from codejury.model import Finding, Severity, Status, Verdict, verdict_or_none
+from codejury.config import Config, OneShotConfig
+from codejury.model import Finding, Severity, Status, TriageLevel, Verdict, verdict_or_none
 
 _FORMAT = (
     '{"verdicts": [{"id": "f1", "reason": "...", '
@@ -135,8 +135,15 @@ def host_batches(findings: list[Finding]) -> list[dict[str, object]]:
 def run(
     findings: list[Finding], judge: Judge, config: Config, cache: dict[str, Judgement]
 ) -> Result:
+    limits = config.triage.one_shot
+    if limits is None:
+        return Result(findings=list(findings), fresh={})
     system = system_prompt(config.context)
-    batches, done = build_batches(findings, config.root, config.triage)
+    done = [f for f in findings if f.level != TriageLevel.ONE_SHOT]
+    batches, unreadable = build_batches(
+        [f for f in findings if f.level == TriageLevel.ONE_SHOT], config.root, limits
+    )
+    done.extend(unreadable)
     sent, resolved = _collect_pending(
         batches, judge.backend_id, system, cache, config.triage.max_calls
     )
@@ -213,7 +220,7 @@ def _run_batches(
 
 
 def build_batches(
-    findings: list[Finding], root: Path, limits: TriageConfig
+    findings: list[Finding], root: Path, limits: OneShotConfig
 ) -> tuple[list[Batch], list[Finding]]:
     by_path: dict[str, list[Finding]] = {}
     for finding in sorted(findings, key=_rank):
@@ -293,7 +300,7 @@ def _verdicts_entries(text: str) -> list[object]:
 
 def cache_key(backend_id: str, system: str, batch: Batch, finding: Finding) -> str:
     c = finding.candidate
-    material = [backend_id, system, batch.path, batch.code, c.source, c.rule_id]
+    material = [finding.level, backend_id, system, batch.path, batch.code, c.source, c.rule_id]
     material += [c.start_line, c.end_line, c.message, finding.prompt]
     return hashlib.sha256(json.dumps(material).encode()).hexdigest()
 

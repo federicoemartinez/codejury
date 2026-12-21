@@ -8,11 +8,13 @@ from codejury.config import (
     Backend,
     Config,
     ConfigError,
+    OneShotConfig,
     RuleConfig,
     SourceConfig,
     TriageConfig,
     apply_rules,
     load_config,
+    require_judge,
 )
 from codejury.model import Candidate, Finding, Severity, Status, TriageLevel
 
@@ -279,123 +281,114 @@ def test_rule_severity_alone_still_needs_a_question_from_somewhere() -> None:
     assert dropped == {"tool:x": 1}
 
 
-def test_triage_defaults_to_no_backend(tmp_path: Path) -> None:
-    config = load_config(write(tmp_path, "sources: {t: {cmd: x, format: sarif}}"))
+NO_TRIAGE = "sources: {t: {cmd: x, format: sarif}}\n"
+
+
+def test_triage_defaults(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, NO_TRIAGE))
     assert config.triage == TriageConfig()
-    assert config.triage.backend == Backend.NONE
-    assert config.triage.model == DEFAULT_MODEL == "claude-opus-5"
+    assert config.triage.default == TriageLevel.NONE
+    assert config.triage.one_shot is None
+    assert OneShotConfig().model == DEFAULT_MODEL == "claude-opus-5"
 
 
-def test_triage_limits(tmp_path: Path) -> None:
-    text = (
-        "sources: {t: {cmd: x, format: sarif}}\n"
-        "triage: {backend: none, max_calls: 3, max_candidates_per_call: 2,"
-        " max_file_lines: 10, context_lines: 0, concurrency: 1}\n"
+def test_triage_settings(tmp_path: Path) -> None:
+    text = NO_TRIAGE + (
+        "triage:\n"
+        "  default: one-shot\n"
+        "  max_calls: 3\n"
+        "  concurrency: 1\n"
+        "  one-shot: {backend: command, command: 'llm -m m', max_candidates_per_call: 2,"
+        " max_file_lines: 10, context_lines: 0}\n"
     )
     assert load_config(write(tmp_path, text)).triage == TriageConfig(
-        max_calls=3, max_candidates_per_call=2, max_file_lines=10, context_lines=0, concurrency=1
+        default=TriageLevel.ONE_SHOT,
+        max_calls=3,
+        concurrency=1,
+        one_shot=OneShotConfig(
+            backend=Backend.COMMAND,
+            command=("llm", "-m", "m"),
+            max_candidates_per_call=2,
+            max_file_lines=10,
+            context_lines=0,
+        ),
     )
 
 
-def test_triage_section_present_but_empty_uses_all_defaults(tmp_path: Path) -> None:
-    text = "sources: {t: {cmd: x, format: sarif}}\ntriage: {}\n"
-    assert load_config(write(tmp_path, text)).triage == TriageConfig()
+def test_api_backend_model(tmp_path: Path) -> None:
+    text = NO_TRIAGE + "triage: {one-shot: {backend: api, model: claude-sonnet-5}}\n"
+    assert load_config(write(tmp_path, text)).triage.one_shot == OneShotConfig(
+        backend=Backend.API, model="claude-sonnet-5"
+    )
+
+
+def test_api_backend_defaults_to_the_default_model(tmp_path: Path) -> None:
+    text = NO_TRIAGE + "triage: {one-shot: {backend: api}}\n"
+    one_shot = load_config(write(tmp_path, text)).triage.one_shot
+    assert one_shot is not None
+    assert one_shot.model == DEFAULT_MODEL
 
 
 @pytest.mark.parametrize(
     ("triage", "error"),
     [
         ("3", "triage: expected a mapping"),
-        (
-            "{backend: magic}",
-            "triage.backend: expected one of none, command, api, host, got 'magic'",
-        ),
-        ("{backend: ''}", "triage.backend: must not be empty"),
         ("{max_calls: 0}", "triage.max_calls: expected an integer >= 1, got 0"),
-        (
-            "{max_candidates_per_call: 0}",
-            "triage.max_candidates_per_call: expected an integer >= 1, got 0",
-        ),
-        ("{max_file_lines: 0}", "triage.max_file_lines: expected an integer >= 1, got 0"),
         ("{concurrency: true}", "triage.concurrency: expected an integer >= 1, got True"),
-        ("{context_lines: -1}", "triage.context_lines: expected an integer >= 0, got -1"),
-        ("{retries: 2}", "triage: unknown key(s) retries"),
-        ("{model: ''}", "triage.model: must not be empty"),
+        ("{default: maybe}", "triage.default: expected one of none, one-shot, got 'maybe'"),
+        (
+            "{backend: api}",
+            "triage: unknown key(s) backend; allowed: concurrency, default, max_calls, one-shot",
+        ),
+        ("{one-shot: 3}", "triage.one-shot: expected a mapping"),
+        ("{one-shot: {}}", "triage.one-shot.backend: required"),
+        (
+            "{one-shot: {backend: magic}}",
+            "triage.one-shot.backend: expected one of command, api, got 'magic'",
+        ),
+        ("{one-shot: {backend: api, retries: 2}}", "triage.one-shot: unknown key(s) retries"),
+        ("{one-shot: {backend: api, model: ''}}", "triage.one-shot.model: must not be empty"),
+        (
+            "{one-shot: {backend: api, max_candidates_per_call: 0}}",
+            "triage.one-shot.max_candidates_per_call: expected an integer >= 1, got 0",
+        ),
+        (
+            "{one-shot: {backend: api, max_file_lines: 0}}",
+            "triage.one-shot.max_file_lines: expected an integer >= 1, got 0",
+        ),
+        (
+            "{one-shot: {backend: api, context_lines: -1}}",
+            "triage.one-shot.context_lines: expected an integer >= 0, got -1",
+        ),
+        (
+            "{one-shot: {backend: command}}",
+            "triage.one-shot.command: required with backend 'command'",
+        ),
+        (
+            "{one-shot: {backend: command, command: 'llm {files}'}}",
+            "triage.one-shot.command: {files} is not available here",
+        ),
+        (
+            "{one-shot: {backend: command, command: 3}}",
+            "triage.one-shot.command: expected a string",
+        ),
+        ("{default: one-shot}", "triage.default: one-shot needs a triage.one-shot block"),
     ],
 )
 def test_invalid_triage(tmp_path: Path, triage: str, error: str) -> None:
-    text = f"sources: {{t: {{cmd: x, format: sarif}}}}\ntriage: {triage}\n"
     with pytest.raises(ConfigError, match=f"^{re.escape(error)}"):
-        _ = load_config(write(tmp_path, text))
+        _ = load_config(write(tmp_path, NO_TRIAGE + f"triage: {triage}\n"))
 
 
-def test_command_backend(tmp_path: Path) -> None:
-    text = (
-        "sources: {t: {cmd: x, format: sarif}}\ntriage: {backend: command, command: 'llm -m m'}\n"
-    )
-    assert load_config(write(tmp_path, text)).triage == TriageConfig(
-        backend=Backend.COMMAND, command=("llm", "-m", "m")
-    )
+def test_a_rule_level_needs_its_block(tmp_path: Path) -> None:
+    with pytest.raises(
+        ConfigError, match=r"^rules\.r\.triage: one-shot needs a triage\.one-shot block$"
+    ):
+        _ = load_config(write(tmp_path, RULES + MATCH + "triage: one-shot}\n"))
 
 
-@pytest.mark.parametrize(
-    ("triage", "error"),
-    [
-        ("{backend: command}", "triage.command: required with backend 'command'"),
-        (
-            "{backend: command, command: 'llm {files}'}",
-            "triage.command: {files} is not available here",
-        ),
-        ("{backend: command, command: 3}", "triage.command: expected a string"),
-    ],
-)
-def test_invalid_command_backend(tmp_path: Path, triage: str, error: str) -> None:
-    text = f"sources: {{t: {{cmd: x, format: sarif}}}}\ntriage: {triage}\n"
-    with pytest.raises(ConfigError, match=f"^{re.escape(error)}"):
-        _ = load_config(write(tmp_path, text))
-
-
-def test_api_backend_model(tmp_path: Path) -> None:
-    text = "sources: {t: {cmd: x, format: sarif}}\ntriage: {backend: api, model: claude-sonnet-5}\n"
-    assert load_config(write(tmp_path, text)).triage == TriageConfig(
-        backend=Backend.API, model="claude-sonnet-5"
-    )
-
-
-def test_api_backend_defaults_to_the_default_model(tmp_path: Path) -> None:
-    text = "sources: {t: {cmd: x, format: sarif}}\ntriage: {backend: api}\n"
-    assert load_config(write(tmp_path, text)).triage.model == DEFAULT_MODEL
-
-
-def test_rule_entry_may_set_a_triage_level(tmp_path: Path) -> None:
-    config = load_config(write(tmp_path, RULES + MATCH + "triage: none}\n"))
-    assert config.rules == (
-        RuleConfig(rule_id="r", source="t", match_id="x", triage=TriageLevel.NONE),
-    )
-
-
-GRADED = RuleConfig(rule_id="r", source="tool", match_id="x", triage=TriageLevel.ONE_SHOT)
-
-
-def test_level_comes_from_the_rule_then_the_default() -> None:
-    findings, _ = apply_rules([candidate("x", "q?"), candidate("y", "q?")], (GRADED,))
-    assert [f.level for f in findings] == [TriageLevel.ONE_SHOT, TriageLevel.NONE]
-    findings, _ = apply_rules([candidate("y", "q?")], (GRADED,), TriageLevel.ONE_SHOT)
-    assert [f.level for f in findings] == [TriageLevel.ONE_SHOT]
-
-
-def test_a_forced_level_wins_over_the_rule_and_the_default() -> None:
-    findings, _ = apply_rules(
-        [candidate("x", "q?"), candidate("y", "q?")],
-        (GRADED,),
-        TriageLevel.ONE_SHOT,
-        forced=TriageLevel.NONE,
-    )
-    assert [f.level for f in findings] == [TriageLevel.NONE, TriageLevel.NONE]
-
-
-def test_a_rule_with_only_a_level_keeps_the_candidates_question_and_severity() -> None:
-    findings, _ = apply_rules([candidate("x", "own?", error=True)], (GRADED,))
-    assert [(f.prompt, f.severity, f.level) for f in findings] == [
-        ("own?", Severity.ERROR, TriageLevel.ONE_SHOT)
-    ]
+def test_require_judge() -> None:
+    require_judge(TriageConfig(), TriageLevel.NONE, "--triage")
+    require_judge(TriageConfig(one_shot=OneShotConfig()), TriageLevel.ONE_SHOT, "--triage")
+    with pytest.raises(ConfigError, match=r"^--triage: one-shot needs a triage\.one-shot block$"):
+        require_judge(TriageConfig(), TriageLevel.ONE_SHOT, "--triage")
