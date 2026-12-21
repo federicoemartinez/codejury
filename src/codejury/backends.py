@@ -133,6 +133,7 @@ def agent_backend(argv: tuple[str, ...], cwd: Path, timeout: int) -> Call:
                 timeout=timeout,
                 check=False,
             )
+        # ponytail: a wrapper's (uvx, sh) child outlives a timeout; kill the process group if needed
         except subprocess.TimeoutExpired:
             msg = f"agent timed out after {timeout}s"
             raise SessionFailure(msg, error=False) from None

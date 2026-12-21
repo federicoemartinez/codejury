@@ -389,7 +389,9 @@ times the agent's own spending cap. Keep the agent's output as text: `claude -p
 --output-format json` wraps the answer in a way codejury can't read. A session that exits
 with an error, for example when it hits `--max-turns` or `--max-budget-usd`, leaves its
 candidates `untriaged` with the agent's error as the reason; the run doesn't fail. A
-`command` that can't start makes the exit code 2.
+`command` that can't start makes the exit code 2. Point `command` at the agent itself, not
+a wrapper such as a shell script or `uvx`: on a timeout codejury stops the process it
+started, not that process's children.
 
 A cached agent verdict is reused while the candidate's own lines, its rule and its question
 stay the same, even if other code the agent read has changed. `--no-cache` judges again.
