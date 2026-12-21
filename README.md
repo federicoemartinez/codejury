@@ -225,7 +225,7 @@ Each finding has one of these statuses:
 | `ok` | Not a violation. The reason stays in the report, so you can check it. |
 | `untriaged` | No verdict, and the reason says why: triage is off, the budget ran out, or the model answered with invalid output twice. |
 
-Each finding also shows the level it was assigned (`one-shot` in parentheses after the rule;
+Each finding also shows the level it was assigned (`one-shot` or `agent-session` in parentheses after the rule;
 `triage` in the JSON output).
 
 The last line counts the findings by status. It also reports candidates outside the scope,
@@ -336,6 +336,7 @@ Each candidate is judged at one of these levels:
 |---|---|
 | `none` | No LLM. The candidate is listed as `untriaged`. |
 | `one-shot` | One LLM call per batch of candidates from the same file, with the file (or windows of it) in the prompt. |
+| `agent-session` | A coding agent judges a batch of candidates from the same file in its own session. It gets no code: it reads the files, follows calls and looks up whatever the question needs. |
 
 A rule picks its level with the `triage` key of its `rules:` entry, and every other rule gets
 `triage.default`. `--triage` on the command line sets the level of every candidate for one
@@ -354,6 +355,7 @@ triage:
 | `max_calls` | `50` | LLM calls per run, all levels together. |
 | `concurrency` | `4` | Calls in flight at once. |
 | `one-shot` | | The one-shot judge, below. Required when `default`, a rule or `--triage` uses `one-shot`. |
+| `agent-session` | | The agent judge, below. Required when `default`, a rule or `--triage` uses `agent-session`. |
 
 `one-shot`:
 
@@ -365,6 +367,31 @@ triage:
 | `max_candidates_per_call` | `15` | Candidates from the same file judged in one call. |
 | `max_file_lines` | `800` | Files up to this length are sent whole. Longer files are sent as windows around each candidate. |
 | `context_lines` | `20` | Lines on each side of a candidate in those windows. |
+
+`agent-session`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `command` | | Required. The agent CLI. It reads the prompt on stdin and runs from the directory that holds `.codejury.yml`. |
+| `max_candidates_per_call` | `5` | Candidates from the same file judged in one session. |
+| `timeout` | `600` | Seconds before a session is stopped. Its candidates stay `untriaged`, and the run doesn't fail. |
+
+codejury doesn't limit what the agent may do, so give it read-only tools. With Claude Code:
+
+```yaml
+triage:
+  agent-session:
+    command: "claude -p --tools Read,Grep,Glob --max-turns 30 --max-budget-usd 0.50"
+```
+
+Each session counts as one call against `max_calls`, so a run costs at most `max_calls`
+times the agent's own spending cap. Keep the agent's output as text: `claude -p
+--output-format json` wraps the answer in a way codejury can't read. A session that exits
+with an error leaves its candidates `untriaged` and makes the exit code 2; the other
+sessions still run.
+
+A cached agent verdict is reused while the candidate's own lines, its rule and its question
+stay the same, even if other code the agent read has changed. `--no-cache` judges again.
 
 `--max-calls` overrides `max_calls` on the command line.
 
@@ -416,9 +443,8 @@ This repository runs codejury on its own code. Its rules are working examples:
   reads, and can try to talk it into answering `ok`. codejury tells the judge to treat the
   code as untrusted data and to answer `uncertain` when the code addresses a reviewer, and
   every `ok` keeps its reason. Still, keep your security checks deterministic.
-- **The judge sees one file at a time.** With the `api` and `command` backends, rules that
-  depend on other files end up `uncertain` more often. In `host` mode the agent can follow
-  the code.
+- **A `one-shot` judge sees one file.** Rules that depend on other files end up `uncertain`
+  more often. Give them `triage: agent-session`, or use `--triage host`.
 - **Output is text or JSON only.** SARIF, GitLab Code Quality reports and merge request
   comments are planned.
 
