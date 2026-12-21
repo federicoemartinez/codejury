@@ -53,4 +53,4 @@ mutation:
 
 dogfood: $(TOOLS)/opengrep
 	opengrep test .codejury/rules
-	uv run codejury scan
+	uv run codejury scan $(if $(LLM_GEMINI_KEY),,--triage none) $(if $(BASE),--diff $(BASE),)
