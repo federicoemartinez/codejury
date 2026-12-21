@@ -281,6 +281,40 @@ def test_rule_severity_alone_still_needs_a_question_from_somewhere() -> None:
     assert dropped == {"tool:x": 1}
 
 
+def test_rule_entry_may_set_a_triage_level(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, RULES + MATCH + "triage: none}\n"))
+    assert config.rules == (
+        RuleConfig(rule_id="r", source="t", match_id="x", triage=TriageLevel.NONE),
+    )
+
+
+GRADED = RuleConfig(rule_id="r", source="tool", match_id="x", triage=TriageLevel.ONE_SHOT)
+
+
+def test_level_comes_from_the_rule_then_the_default() -> None:
+    findings, _ = apply_rules([candidate("x", "q?"), candidate("y", "q?")], (GRADED,))
+    assert [f.level for f in findings] == [TriageLevel.ONE_SHOT, TriageLevel.NONE]
+    findings, _ = apply_rules([candidate("y", "q?")], (GRADED,), TriageLevel.ONE_SHOT)
+    assert [f.level for f in findings] == [TriageLevel.ONE_SHOT]
+
+
+def test_a_forced_level_wins_over_the_rule_and_the_default() -> None:
+    findings, _ = apply_rules(
+        [candidate("x", "q?"), candidate("y", "q?")],
+        (GRADED,),
+        TriageLevel.ONE_SHOT,
+        forced=TriageLevel.NONE,
+    )
+    assert [f.level for f in findings] == [TriageLevel.NONE, TriageLevel.NONE]
+
+
+def test_a_rule_with_only_a_level_keeps_the_candidates_question_and_severity() -> None:
+    findings, _ = apply_rules([candidate("x", "own?", error=True)], (GRADED,))
+    assert [(f.prompt, f.severity, f.level) for f in findings] == [
+        ("own?", Severity.ERROR, TriageLevel.ONE_SHOT)
+    ]
+
+
 NO_TRIAGE = "sources: {t: {cmd: x, format: sarif}}\n"
 
 
