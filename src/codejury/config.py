@@ -9,7 +9,7 @@ import yaml
 from codejury.model import SEVERITIES, Candidate, Finding, Severity, severity_or_none
 
 FILES_PLACEHOLDER = "{files}"
-BACKENDS: tuple[str, ...] = ("none",)
+BACKENDS: tuple[str, ...] = ("none", "command")
 _TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
 _RULE_KEYS = frozenset({"match", "severity", "prompt"})
@@ -17,6 +17,7 @@ _MATCH_KEYS = frozenset({"source", "id"})
 _TRIAGE_KEYS = frozenset(
     {
         "backend",
+        "command",
         "max_calls",
         "max_candidates_per_call",
         "max_file_lines",
@@ -52,6 +53,7 @@ class RuleConfig:
 @dataclass(frozen=True)
 class TriageConfig:
     backend: str = "none"
+    command: tuple[str, ...] = ()
     max_calls: int = 50
     max_candidates_per_call: int = 15
     max_file_lines: int = 800
@@ -101,6 +103,12 @@ def load_config(path: Path) -> Config:
         rules=rules,
         triage=_triage(top["triage"]) if "triage" in top else TriageConfig(),
     )
+
+
+def check_triage(triage: TriageConfig) -> None:
+    if triage.backend == "command" and not triage.command:
+        msg = "triage.command: required with backend 'command'"
+        raise ConfigError(msg)
 
 
 def apply_rules(
@@ -219,8 +227,9 @@ def _triage(value: object) -> TriageConfig:
         msg = f"triage.backend: expected one of {', '.join(BACKENDS)}, got {backend!r}"
         raise ConfigError(msg)
     defaults = TriageConfig()
-    return TriageConfig(
+    result = TriageConfig(
         backend=backend,
+        command=_triage_command(raw["command"]) if "command" in raw else (),
         max_calls=_count(raw.get("max_calls", defaults.max_calls), "triage.max_calls", 1),
         max_candidates_per_call=_count(
             raw.get("max_candidates_per_call", defaults.max_candidates_per_call),
@@ -235,6 +244,16 @@ def _triage(value: object) -> TriageConfig:
         ),
         concurrency=_count(raw.get("concurrency", defaults.concurrency), "triage.concurrency", 1),
     )
+    check_triage(result)
+    return result
+
+
+def _triage_command(value: object) -> tuple[str, ...]:
+    argv = _argv(value, "triage.command")
+    if FILES_PLACEHOLDER in argv:
+        msg = f"triage.command: {FILES_PLACEHOLDER} is not available here"
+        raise ConfigError(msg)
+    return argv
 
 
 def _count(value: object, where: str, minimum: int) -> int:

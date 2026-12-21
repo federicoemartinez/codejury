@@ -11,6 +11,7 @@ LAYERS = {
     "scope": 3,
     "sources": 4,
     "triage": 5,
+    "backends": 6,
     "state": 6,
     "report": 7,
     "forge": 7,
@@ -18,7 +19,7 @@ LAYERS = {
 }
 PROMPT = (
     "Does this import make a module depend on one from the same or a higher layer "
-    "(model, parsers, config, scope, sources, triage, state, report/forge, cli)? "
+    "(model, parsers, config, scope, sources, triage, backends/state, report/forge, cli)? "
     "Imports under `if TYPE_CHECKING:` create no runtime dependency."
 )
 
