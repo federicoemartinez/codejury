@@ -2,7 +2,7 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 
-from codejury.model import STATUSES, Finding
+from codejury.model import STATUSES, Finding, TriageLevel
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,8 @@ def render_text(summary: Summary) -> str:
             c = finding.candidate
             location = f"{c.start_line}-{c.end_line}"
             rule = f"{c.source}/{c.rule_id}"
+            if finding.level != TriageLevel.NONE:
+                rule += f" ({finding.level})"
             lines.append(f"  {location}  {finding.status}  {finding.severity}  {rule}  {c.message}")
             lines.append(f"      {finding.reason}")
         lines.append("")
@@ -43,6 +45,7 @@ def render_json(summary: Summary) -> str:
             "message": f.candidate.message,
             "prompt": f.prompt,
             "severity": f.severity,
+            "triage": f.level,
             "status": f.status,
             "reason": f.reason,
         }

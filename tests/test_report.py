@@ -1,8 +1,9 @@
 import json
 from collections import Counter
+from dataclasses import replace
 from typing import cast
 
-from codejury.model import Candidate, Finding, Severity, Status
+from codejury.model import Candidate, Finding, Severity, Status, TriageLevel
 from codejury.report import Summary, render_host, render_json, render_text
 
 
@@ -80,6 +81,7 @@ def test_json() -> None:
         "message": "msg",
         "prompt": "q?",
         "severity": "error",
+        "triage": "none",
         "status": "untriaged",
         "reason": "why",
     }
@@ -142,3 +144,16 @@ def test_json_layout_for_an_empty_run() -> None:
         "  }\n"
         "}\n"
     )
+
+
+def test_text_shows_the_level_of_judged_rules() -> None:
+    judged = replace(finding("a.py", 1, Status.OK), level=TriageLevel.ONE_SHOT)
+    summary = Summary(
+        findings=[judged],
+        dropped_without_prompt=Counter(),
+        out_of_scope=0,
+        skipped_sources=[],
+        errors=[],
+    )
+    assert "  1-2  ok  error  opengrep/r (one-shot)  msg\n" in render_text(summary)
+    assert '"triage": "one-shot"' in render_json(summary)
