@@ -48,17 +48,27 @@ def render_json(summary: Summary) -> str:
         }
         for f in summary.findings
     ]
+    payload = {"findings": findings, "summary": _summary_object(summary)}
+    return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+
+def render_host(instructions: str, batches: list[dict[str, object]], summary: Summary) -> str:
     payload = {
-        "findings": findings,
-        "summary": {
-            "counts": dict(Counter(f.status for f in summary.findings)),
-            "out_of_scope": summary.out_of_scope,
-            "dropped_without_prompt": dict(sorted(summary.dropped_without_prompt.items())),
-            "skipped_sources": summary.skipped_sources,
-            "errors": summary.errors,
-        },
+        "instructions": instructions,
+        "batches": batches,
+        "summary": _summary_object(summary),
     }
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+
+def _summary_object(summary: Summary) -> dict[str, object]:
+    return {
+        "counts": dict(Counter(f.status for f in summary.findings)),
+        "out_of_scope": summary.out_of_scope,
+        "dropped_without_prompt": dict(sorted(summary.dropped_without_prompt.items())),
+        "skipped_sources": summary.skipped_sources,
+        "errors": summary.errors,
+    }
 
 
 def _rank(finding: Finding) -> int:

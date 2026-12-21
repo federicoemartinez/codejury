@@ -280,7 +280,10 @@ def test_triage_section_present_but_empty_uses_all_defaults(tmp_path: Path) -> N
     ("triage", "error"),
     [
         ("3", "triage: expected a mapping"),
-        ("{backend: magic}", "triage.backend: expected one of none, command, api, got 'magic'"),
+        (
+            "{backend: magic}",
+            "triage.backend: expected one of none, command, api, host, got 'magic'",
+        ),
         ("{backend: ''}", "triage.backend: must not be empty"),
         ("{max_calls: 0}", "triage.max_calls: expected an integer >= 1, got 0"),
         (

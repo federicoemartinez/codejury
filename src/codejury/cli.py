@@ -6,13 +6,21 @@ from importlib.metadata import version
 from pathlib import Path
 
 from codejury.backends import make_judge
-from codejury.config import BACKENDS, Config, ConfigError, apply_rules, check_triage, load_config
+from codejury.config import (
+    BACKENDS,
+    Config,
+    ConfigError,
+    TriageConfig,
+    apply_rules,
+    check_triage,
+    load_config,
+)
 from codejury.model import SEVERITIES, Finding
-from codejury.report import Summary, render_json, render_text
+from codejury.report import Summary, render_host, render_json, render_text
 from codejury.scope import Scope, ScopeError, changed_lines, in_scope, resolve_paths
 from codejury.sources import SourceError, collect, prepare
 from codejury.state import cache_path, load_cache, save_cache
-from codejury.triage import BackendError, run
+from codejury.triage import BackendError, host_batches, host_instructions, run
 
 EXIT_OK = 0
 EXIT_VIOLATIONS = 1
@@ -87,7 +95,8 @@ def scan(args: ScanArgs) -> int:
     collected = collect(prepare(config), scope, config.root)
     kept = [candidate for candidate in collected.candidates if in_scope(candidate, scope)]
     findings, dropped = apply_rules(kept, config.rules)
-    findings = _triage(findings, config, args)
+    triage = _resolve_triage(config.triage, args)
+    findings = _triage(findings, replace(config, triage=triage), args)
     summary = Summary(
         findings=findings,
         dropped_without_prompt=dropped,
@@ -95,8 +104,7 @@ def scan(args: ScanArgs) -> int:
         skipped_sources=collected.skipped,
         errors=collected.errors,
     )
-    render = render_json if args.output_format == "json" else render_text
-    _ = sys.stdout.write(render(summary))
+    _ = sys.stdout.write(_render(summary, triage, config.context, args.output_format))
     for error in collected.errors:
         _ = sys.stderr.write(f"codejury: {error}\n")
     if collected.errors:
@@ -104,22 +112,29 @@ def scan(args: ScanArgs) -> int:
     return EXIT_VIOLATIONS if _blocking(findings, args.fail_on) else EXIT_OK
 
 
-def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> list[Finding]:
-    triage = replace(
-        config.triage,
-        backend=args.triage or config.triage.backend,
-        max_calls=args.max_calls or config.triage.max_calls,
+def _resolve_triage(triage: TriageConfig, args: ScanArgs) -> TriageConfig:
+    resolved = replace(
+        triage,
+        backend=args.triage or triage.backend,
+        max_calls=args.max_calls or triage.max_calls,
     )
-    check_triage(triage)
-    if triage.backend == "none":
+    check_triage(resolved)
+    return resolved
+
+
+def _render(summary: Summary, triage: TriageConfig, context: str, output_format: str) -> str:
+    if triage.backend == "host":
+        return render_host(host_instructions(context), host_batches(summary.findings), summary)
+    return render_json(summary) if output_format == "json" else render_text(summary)
+
+
+def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> list[Finding]:
+    if config.triage.backend in ("none", "host"):
         return findings
     path = cache_path(config.root)
     stored = load_cache(path)
     judged, fresh = run(
-        findings,
-        make_judge(triage),
-        replace(config, triage=triage),
-        {} if args.no_cache else stored,
+        findings, make_judge(config.triage), config, {} if args.no_cache else stored
     )
     save_cache(path, stored | fresh)
     return judged
