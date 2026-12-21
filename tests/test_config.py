@@ -14,7 +14,7 @@ from codejury.config import (
     apply_rules,
     load_config,
 )
-from codejury.model import Candidate, Finding, Severity, Status
+from codejury.model import Candidate, Finding, Severity, Status, TriageLevel
 
 VALID = """
 context: |
@@ -204,6 +204,10 @@ MATCH = "{match: {source: t, id: x}, "
             RULES + MATCH + "prompt: q}\n  r2:\n    " + MATCH + "prompt: q}",
             "rules.r2.match: same source and id as rules.r",
         ),
+        (
+            RULES + MATCH + "triage: never}",
+            "rules.r.triage: expected one of none, one-shot, got 'never'",
+        ),
     ],
 )
 def test_invalid_rules(tmp_path: Path, text: str, error: str) -> None:
@@ -361,3 +365,37 @@ def test_api_backend_model(tmp_path: Path) -> None:
 def test_api_backend_defaults_to_the_default_model(tmp_path: Path) -> None:
     text = "sources: {t: {cmd: x, format: sarif}}\ntriage: {backend: api}\n"
     assert load_config(write(tmp_path, text)).triage.model == DEFAULT_MODEL
+
+
+def test_rule_entry_may_set_a_triage_level(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, RULES + MATCH + "triage: none}\n"))
+    assert config.rules == (
+        RuleConfig(rule_id="r", source="t", match_id="x", triage=TriageLevel.NONE),
+    )
+
+
+GRADED = RuleConfig(rule_id="r", source="tool", match_id="x", triage=TriageLevel.ONE_SHOT)
+
+
+def test_level_comes_from_the_rule_then_the_default() -> None:
+    findings, _ = apply_rules([candidate("x", "q?"), candidate("y", "q?")], (GRADED,))
+    assert [f.level for f in findings] == [TriageLevel.ONE_SHOT, TriageLevel.NONE]
+    findings, _ = apply_rules([candidate("y", "q?")], (GRADED,), TriageLevel.ONE_SHOT)
+    assert [f.level for f in findings] == [TriageLevel.ONE_SHOT]
+
+
+def test_a_forced_level_wins_over_the_rule_and_the_default() -> None:
+    findings, _ = apply_rules(
+        [candidate("x", "q?"), candidate("y", "q?")],
+        (GRADED,),
+        TriageLevel.ONE_SHOT,
+        forced=TriageLevel.NONE,
+    )
+    assert [f.level for f in findings] == [TriageLevel.NONE, TriageLevel.NONE]
+
+
+def test_a_rule_with_only_a_level_keeps_the_candidates_question_and_severity() -> None:
+    findings, _ = apply_rules([candidate("x", "own?", error=True)], (GRADED,))
+    assert [(f.prompt, f.severity, f.level) for f in findings] == [
+        ("own?", Severity.ERROR, TriageLevel.ONE_SHOT)
+    ]

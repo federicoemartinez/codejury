@@ -7,7 +7,7 @@ from typing import cast
 
 import yaml
 
-from codejury.model import Candidate, Finding, Severity, Status
+from codejury.model import Candidate, Finding, Severity, Status, TriageLevel
 
 FILES_PLACEHOLDER = "{files}"
 DEFAULT_MODEL = "claude-opus-5"
@@ -22,7 +22,7 @@ class Backend(StrEnum):
 
 _TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
-_RULE_KEYS = frozenset({"match", "severity", "prompt"})
+_RULE_KEYS = frozenset({"match", "severity", "prompt", "triage"})
 _MATCH_KEYS = frozenset({"source", "id"})
 _TRIAGE_KEYS = frozenset(
     {
@@ -59,6 +59,7 @@ class RuleConfig:
     match_id: str
     prompt: str | None = None
     severity: Severity | None = None
+    triage: TriageLevel | None = None
 
 
 # what a candidate without a rules entry gets: nothing is overridden
@@ -128,7 +129,10 @@ def check_triage(triage: TriageConfig) -> None:
 
 
 def apply_rules(
-    candidates: list[Candidate], rules: tuple[RuleConfig, ...]
+    candidates: list[Candidate],
+    rules: tuple[RuleConfig, ...],
+    default: TriageLevel = TriageLevel.NONE,
+    forced: TriageLevel | None = None,
 ) -> tuple[list[Finding], Counter[str]]:
     by_match = {(rule.source, rule.match_id): rule for rule in rules}
     findings: list[Finding] = []
@@ -147,6 +151,7 @@ def apply_rules(
                 severity=severity,
                 status=Status.UNTRIAGED,
                 reason="no-triage",
+                level=forced or rule.triage or default,
             )
         )
     return findings, dropped
@@ -228,6 +233,7 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
         severity=(
             _member(Severity, raw["severity"], f"{where}.severity") if "severity" in raw else None
         ),
+        triage=_member(TriageLevel, raw["triage"], f"{where}.triage") if "triage" in raw else None,
     )
 
 
