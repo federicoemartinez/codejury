@@ -5,6 +5,7 @@ import pytest
 
 from codejury.config import (
     DEFAULT_MODEL,
+    AgentConfig,
     Backend,
     Config,
     ConfigError,
@@ -208,7 +209,7 @@ MATCH = "{match: {source: t, id: x}, "
         ),
         (
             RULES + MATCH + "triage: never}",
-            "rules.r.triage: expected one of none, one-shot, got 'never'",
+            "rules.r.triage: expected one of none, one-shot, agent-session, got 'never'",
         ),
     ],
 )
@@ -369,10 +370,16 @@ def test_api_backend_defaults_to_the_default_model(tmp_path: Path) -> None:
         ("3", "triage: expected a mapping"),
         ("{max_calls: 0}", "triage.max_calls: expected an integer >= 1, got 0"),
         ("{concurrency: true}", "triage.concurrency: expected an integer >= 1, got True"),
-        ("{default: maybe}", "triage.default: expected one of none, one-shot, got 'maybe'"),
+        (
+            "{default: maybe}",
+            "triage.default: expected one of none, one-shot, agent-session, got 'maybe'",
+        ),
         (
             "{backend: api}",
-            "triage: unknown key(s) backend; allowed: concurrency, default, max_calls, one-shot",
+            (
+                "triage: unknown key(s) backend; allowed: agent-session, concurrency, default,"
+                " max_calls, one-shot"
+            ),
         ),
         ("{one-shot: 3}", "triage.one-shot: expected a mapping"),
         ("{one-shot: {}}", "triage.one-shot.backend: required"),
@@ -407,6 +414,27 @@ def test_api_backend_defaults_to_the_default_model(tmp_path: Path) -> None:
             "triage.one-shot.command: expected a string",
         ),
         ("{default: one-shot}", "triage.default: one-shot needs a triage.one-shot block"),
+        ("{agent-session: {}}", "triage.agent-session.command: required"),
+        (
+            "{agent-session: {command: 'claude -p {files}'}}",
+            "triage.agent-session.command: {files} is not available here",
+        ),
+        (
+            "{agent-session: {command: claude, timeout: 0}}",
+            "triage.agent-session.timeout: expected an integer >= 1, got 0",
+        ),
+        (
+            "{agent-session: {command: claude, max_candidates_per_call: 0}}",
+            "triage.agent-session.max_candidates_per_call: expected an integer >= 1, got 0",
+        ),
+        (
+            "{agent-session: {command: claude, model: x}}",
+            "triage.agent-session: unknown key(s) model",
+        ),
+        (
+            "{default: agent-session}",
+            "triage.default: agent-session needs a triage.agent-session block",
+        ),
     ],
 )
 def test_invalid_triage(tmp_path: Path, triage: str, error: str) -> None:
@@ -426,3 +454,27 @@ def test_require_judge() -> None:
     require_judge(TriageConfig(one_shot=OneShotConfig()), TriageLevel.ONE_SHOT, "--triage")
     with pytest.raises(ConfigError, match=r"^--triage: one-shot needs a triage\.one-shot block$"):
         require_judge(TriageConfig(), TriageLevel.ONE_SHOT, "--triage")
+    require_judge(TriageConfig(agent=AgentConfig()), TriageLevel.AGENT_SESSION, "--triage")
+    with pytest.raises(ConfigError, match=r"needs a triage\.agent-session block$"):
+        require_judge(TriageConfig(), TriageLevel.AGENT_SESSION, "--triage")
+
+
+def test_agent_session_settings(tmp_path: Path) -> None:
+    text = NO_TRIAGE + (
+        "triage:\n"
+        "  default: agent-session\n"
+        "  agent-session: {command: 'claude -p --max-turns 30', max_candidates_per_call: 2,"
+        " timeout: 60}\n"
+    )
+    assert load_config(write(tmp_path, text)).triage == TriageConfig(
+        default=TriageLevel.AGENT_SESSION,
+        agent=AgentConfig(
+            command=("claude", "-p", "--max-turns", "30"), max_candidates_per_call=2, timeout=60
+        ),
+    )
+
+
+def test_agent_session_defaults(tmp_path: Path) -> None:
+    text = NO_TRIAGE + "triage: {agent-session: {command: claude}}\n"
+    assert load_config(write(tmp_path, text)).triage.agent == AgentConfig(command=("claude",))
+    assert (AgentConfig().max_candidates_per_call, AgentConfig().timeout) == (5, 600)

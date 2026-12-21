@@ -45,6 +45,7 @@ class TriageOverride(StrEnum):
     NONE = "none"
     HOST = "host"
     ONE_SHOT = "one-shot"
+    AGENT_SESSION = "agent-session"
 
 
 class ScanArgs(argparse.Namespace):
@@ -156,6 +157,8 @@ def _forced_level(override: TriageOverride | None) -> TriageLevel | None:
             return TriageLevel.NONE
         case TriageOverride.ONE_SHOT:
             return TriageLevel.ONE_SHOT
+        case TriageOverride.AGENT_SESSION:
+            return TriageLevel.AGENT_SESSION
         case _:
             assert_never(override)
 

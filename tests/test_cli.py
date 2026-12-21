@@ -381,3 +381,12 @@ def test_triage_override_forces_one_shot_over_the_default(
     judged_project(repo, "violation", rule_extra=", triage: none")
     monkeypatch.chdir(repo)
     assert main(["scan", "--triage", "one-shot"]) == 1
+
+
+def test_forcing_agent_session_needs_its_block(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ = project(repo)
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--triage", "agent-session"]) == 2
+    assert "agent-session needs a triage.agent-session block" in capsys.readouterr().err
