@@ -1,18 +1,24 @@
 import shlex
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 from typing import assert_never, cast
 
 import anthropic
 from anthropic.types.beta import BetaMessage
 
-from codejury.config import DEFAULT_MODEL, Backend, OneShotConfig
+from codejury.config import DEFAULT_MODEL, AgentConfig, Backend, OneShotConfig
 from codejury.model import Verdict
-from codejury.triage import BackendError, Call, Judge, Prompt, TriageError
+from codejury.triage import BackendError, Call, Judge, Prompt, SessionFailure, TriageError
 
 _STDERR_LINES = 5
 
 type Create = Callable[..., BetaMessage]
+
+
+def _stderr_head(stderr: str) -> str:
+    return "\n".join(stderr.strip().splitlines()[:_STDERR_LINES])
+
 
 VERDICTS_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -107,9 +113,41 @@ def command_backend(argv: tuple[str, ...]) -> Call:
             raise BackendError(msg) from exc
         # unlike analysis tools, an LLM client that exits non-zero produced no answer
         if result.returncode != 0:
-            stderr = "\n".join(result.stderr.strip().splitlines()[:_STDERR_LINES])
-            msg = f"{argv[0]} exited with {result.returncode}: {stderr}"
+            msg = f"{argv[0]} exited with {result.returncode}: {_stderr_head(result.stderr)}"
             raise BackendError(msg)
         return result.stdout
 
     return call
+
+
+def agent_backend(argv: tuple[str, ...], cwd: Path, timeout: int) -> Call:
+    def call(prompt: Prompt) -> str:
+        try:
+            result = subprocess.run(
+                list(argv),
+                input=f"{prompt.system}\n\n{prompt.user}",
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=cwd,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            msg = f"agent timed out after {timeout}s"
+            raise SessionFailure(msg, error=False) from None
+        except OSError as exc:
+            msg = f"cannot run {argv[0]}: {exc}"
+            raise SessionFailure(msg, error=True) from exc
+        # like an LLM client, an agent that exits non-zero produced no answer
+        if result.returncode != 0:
+            msg = f"{argv[0]} exited with {result.returncode}: {_stderr_head(result.stderr)}"
+            raise SessionFailure(msg, error=True)
+        return result.stdout
+
+    return call
+
+
+def make_agent_judge(agent: AgentConfig, root: Path) -> Judge:
+    command = agent.command
+    return Judge(agent_backend(command, root, agent.timeout), "agent:" + shlex.join(command))

@@ -52,6 +52,13 @@ class BackendError(Exception):
     pass
 
 
+class SessionFailure(Exception):  # noqa: N818
+    # only the session's own batch is lost; `error` says whether the run should exit 2
+    def __init__(self, reason: str, *, error: bool) -> None:
+        super().__init__(reason)
+        self.error: bool = error
+
+
 @dataclass(frozen=True)
 class Result:
     findings: list[Finding]
