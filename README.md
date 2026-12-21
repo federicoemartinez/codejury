@@ -445,8 +445,8 @@ This repository runs codejury on its own code. Its rules are working examples:
 
 - **It trusts the code it reads.** Whoever writes the code can steer the judge, for example
   with a comment arguing that a violation is fine, and an agent session runs with whatever
-  tools its `command` grants. Use codejury on code from people you trust, and keep your
-  security checks deterministic.
+  tools its `command` grants. Use codejury on code from people you trust. A verdict is not
+  a security gate: keep your security checks deterministic.
 - **A `one-shot` judge sees one file.** Rules that depend on other files end up `uncertain`
   more often. Give them `triage: agent-session`, or use `--triage host`.
 - **Output is text or JSON only.** SARIF, GitLab Code Quality reports and merge request
