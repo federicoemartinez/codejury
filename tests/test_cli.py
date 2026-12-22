@@ -109,6 +109,7 @@ def test_config_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Non
         [],
         ["scan", "--format", "xml"],
         ["scan", "--triage", "bogus"],
+        ["scan", "--triage", "command"],
         ["scan", "--fail-on", "bogus"],
     ],
 )
@@ -122,14 +123,16 @@ def test_usage_errors(argv: list[str], capsys: pytest.CaptureFixture[str]) -> No
 FAKE_LLM = Path(__file__).parent / "fake_llm.py"
 
 
-def judged_project(repo: Path, verdict: str, severity: str = "error") -> None:
+def judged_project(repo: Path, verdict: str, severity: str = "error", rule_extra: str = "") -> None:
     llm = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_LLM))} {verdict}"
     _ = project(repo)
     config = (repo / ".codejury.yml").read_text(encoding="utf-8")
     config += (
-        f"rules:\n  strict: {{match: {{source: fake, id: r}}, prompt: q, severity: {severity}}}\n"
+        "rules:\n"
+        "  strict: {match: {source: fake, id: r}, prompt: q, "
+        f"severity: {severity}{rule_extra}}}\n"
     )
-    config += f"triage: {{backend: command, command: '{llm}'}}\n"
+    config += f"triage: {{default: one-shot, one-shot: {{backend: command, command: '{llm}'}}}}\n"
     _ = commit(repo, {".codejury.yml": config})
 
 
@@ -157,7 +160,7 @@ def test_a_source_error_wins_over_a_blocking_violation(
     _ = project(repo, "  broken: {cmd: no-such-tool-xyz, format: sarif}\n")
     config = (repo / ".codejury.yml").read_text(encoding="utf-8")
     config += "rules:\n  strict: {match: {source: fake, id: r}, prompt: q, severity: error}\n"
-    config += f"triage: {{backend: command, command: '{llm}'}}\n"
+    config += f"triage: {{default: one-shot, one-shot: {{backend: command, command: '{llm}'}}}}\n"
     _ = commit(repo, {".codejury.yml": config})
     monkeypatch.chdir(repo)
     assert main(["scan"]) == 2
@@ -207,7 +210,8 @@ def test_backend_error_reports_partial_results_and_exits_2(
     config = (
         "sources:\n"
         f"  fake: {{cmd: '{shlex.quote(sys.executable)} tool.py {{files}}', format: hc-json}}\n"
-        f"triage: {{backend: command, command: '{llm}', concurrency: 1}}\n"
+        "triage: {default: one-shot, concurrency: 1, "
+        f"one-shot: {{backend: command, command: '{llm}'}}}}\n"
     )
     _ = commit(
         repo, {".codejury.yml": config, "flaky_llm.py": FLAKY_LLM, "a.py": "1\n", "b.py": "1\n"}
@@ -249,13 +253,13 @@ def test_triage_override_and_budget(
     assert main(["scan", "--max-calls", "1", "--no-cache"]) == 1
 
 
-def test_command_override_needs_a_command(
+def test_a_forced_level_needs_its_block(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _ = project(repo)
     monkeypatch.chdir(repo)
-    assert main(["scan", "--triage", "command"]) == 2
-    assert "triage.command: required" in capsys.readouterr().err
+    assert main(["scan", "--triage", "one-shot"]) == 2
+    assert "--triage: one-shot needs a triage.one-shot block" in capsys.readouterr().err
 
 
 def test_max_calls_must_be_positive(capsys: pytest.CaptureFixture[str]) -> None:
@@ -279,7 +283,6 @@ def host_project(repo: Path) -> None:
     _ = project(repo)
     config = (repo / ".codejury.yml").read_text(encoding="utf-8")
     config += "rules:\n  strict: {match: {source: fake, id: r}, prompt: q, severity: error}\n"
-    config += "triage: {backend: host}\n"
     _ = commit(repo, {".codejury.yml": config})
 
 
@@ -288,7 +291,7 @@ def test_host_mode_prints_json_regardless_of_format(
 ) -> None:
     host_project(repo)
     monkeypatch.chdir(repo)
-    assert main(["scan", "--format", "text"]) == 0
+    assert main(["scan", "--triage", "host", "--format", "text"]) == 0
     payload = cast("dict[str, object]", json.loads(capsys.readouterr().out))
     assert "Read each file yourself" in cast("str", payload["instructions"])
     assert payload["batches"] == [
@@ -351,7 +354,7 @@ def test_max_calls_limits_how_many_file_batches_are_judged(
     config = (
         "sources:\n"
         f"  fake: {{cmd: '{shlex.quote(sys.executable)} tool.py {{files}}', format: hc-json}}\n"
-        f"triage: {{backend: command, command: '{llm}'}}\n"
+        f"triage: {{default: one-shot, one-shot: {{backend: command, command: '{llm}'}}}}\n"
     )
     _ = commit(repo, {".codejury.yml": config, "a.py": "1\n", "b.py": "1\n"})
     monkeypatch.chdir(repo)
@@ -361,3 +364,20 @@ def test_max_calls_limits_how_many_file_batches_are_judged(
     reasons = {cast("str", f["path"]): cast("str", f["reason"]) for f in findings}
     assert statuses == {"a.py": "violation", "b.py": "untriaged"}
     assert reasons["b.py"] == "budget exhausted"
+
+
+def test_a_rule_can_opt_out_of_triage(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judged_project(repo, "violation", rule_extra=", triage: none")
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 0
+    assert "untriaged  error  fake/r" in capsys.readouterr().out
+
+
+def test_triage_override_forces_one_shot_over_the_default(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judged_project(repo, "violation", rule_extra=", triage: none")
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--triage", "one-shot"]) == 1

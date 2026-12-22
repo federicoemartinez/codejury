@@ -3,38 +3,28 @@ from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
+from typing import assert_never, cast
 
 import yaml
 
-from codejury.model import Candidate, Finding, Severity, Status
+from codejury.model import Candidate, Finding, Severity, Status, TriageLevel
 
 FILES_PLACEHOLDER = "{files}"
 DEFAULT_MODEL = "claude-opus-5"
 
 
 class Backend(StrEnum):
-    NONE = "none"
     COMMAND = "command"
     API = "api"
-    HOST = "host"
 
 
 _TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
-_RULE_KEYS = frozenset({"match", "severity", "prompt"})
+_RULE_KEYS = frozenset({"match", "severity", "prompt", "triage"})
 _MATCH_KEYS = frozenset({"source", "id"})
-_TRIAGE_KEYS = frozenset(
-    {
-        "backend",
-        "command",
-        "model",
-        "max_calls",
-        "max_candidates_per_call",
-        "max_file_lines",
-        "context_lines",
-        "concurrency",
-    }
+_TRIAGE_KEYS = frozenset({"default", "max_calls", "concurrency", TriageLevel.ONE_SHOT})
+_ONE_SHOT_KEYS = frozenset(
+    {"backend", "command", "model", "max_candidates_per_call", "max_file_lines", "context_lines"}
 )
 
 
@@ -59,6 +49,7 @@ class RuleConfig:
     match_id: str
     prompt: str | None = None
     severity: Severity | None = None
+    triage: TriageLevel | None = None
 
 
 # what a candidate without a rules entry gets: nothing is overridden
@@ -66,15 +57,21 @@ _NO_RULE = RuleConfig(rule_id="", source="", match_id="")
 
 
 @dataclass(frozen=True)
-class TriageConfig:
-    backend: Backend = Backend.NONE
+class OneShotConfig:
+    backend: Backend = Backend.API
     command: tuple[str, ...] = ()
     model: str = DEFAULT_MODEL
-    max_calls: int = 50
     max_candidates_per_call: int = 15
     max_file_lines: int = 800
     context_lines: int = 20
+
+
+@dataclass(frozen=True)
+class TriageConfig:
+    default: TriageLevel = TriageLevel.NONE
+    max_calls: int = 50
     concurrency: int = 4
+    one_shot: OneShotConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -112,23 +109,38 @@ def load_config(path: Path) -> Config:
         for rule_id, value in _mapping(top.get("rules", {}), "rules").items()
     )
     _check_unique_matches(rules)
+    triage = _triage(top["triage"]) if "triage" in top else TriageConfig()
+    require_judge(triage, triage.default, "triage.default")
+    for rule in rules:
+        if rule.triage is not None:
+            require_judge(triage, rule.triage, f"rules.{rule.rule_id}.triage")
     return Config(
         root=path.resolve().parent,
         context=_context(top.get("context", "")),
         sources=sources,
         rules=rules,
-        triage=_triage(top["triage"]) if "triage" in top else TriageConfig(),
+        triage=triage,
     )
 
 
-def check_triage(triage: TriageConfig) -> None:
-    if triage.backend == Backend.COMMAND and not triage.command:
-        msg = "triage.command: required with backend 'command'"
+def require_judge(triage: TriageConfig, level: TriageLevel, where: str) -> None:
+    match level:
+        case TriageLevel.NONE:
+            configured = True
+        case TriageLevel.ONE_SHOT:
+            configured = triage.one_shot is not None
+        case _:
+            assert_never(level)
+    if not configured:
+        msg = f"{where}: {level} needs a triage.{level} block"
         raise ConfigError(msg)
 
 
 def apply_rules(
-    candidates: list[Candidate], rules: tuple[RuleConfig, ...]
+    candidates: list[Candidate],
+    rules: tuple[RuleConfig, ...],
+    default: TriageLevel = TriageLevel.NONE,
+    forced: TriageLevel | None = None,
 ) -> tuple[list[Finding], Counter[str]]:
     by_match = {(rule.source, rule.match_id): rule for rule in rules}
     findings: list[Finding] = []
@@ -147,6 +159,7 @@ def apply_rules(
                 severity=severity,
                 status=Status.UNTRIAGED,
                 reason="no-triage",
+                level=forced or rule.triage or default,
             )
         )
     return findings, dropped
@@ -228,40 +241,54 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
         severity=(
             _member(Severity, raw["severity"], f"{where}.severity") if "severity" in raw else None
         ),
+        triage=_member(TriageLevel, raw["triage"], f"{where}.triage") if "triage" in raw else None,
     )
 
 
 def _triage(value: object) -> TriageConfig:
     raw = _mapping(value, "triage")
     _check_keys(raw, _TRIAGE_KEYS, "triage")
-    backend = _member(Backend, raw.get("backend", Backend.NONE), "triage.backend")
     defaults = TriageConfig()
-    result = TriageConfig(
-        backend=backend,
-        command=_triage_command(raw["command"]) if "command" in raw else (),
-        model=_text(raw["model"], "triage.model") if "model" in raw else DEFAULT_MODEL,
+    return TriageConfig(
+        default=_member(TriageLevel, raw.get("default", defaults.default), "triage.default"),
         max_calls=_count(raw.get("max_calls", defaults.max_calls), "triage.max_calls", 1),
+        concurrency=_count(raw.get("concurrency", defaults.concurrency), "triage.concurrency", 1),
+        one_shot=_one_shot(raw[TriageLevel.ONE_SHOT]) if TriageLevel.ONE_SHOT in raw else None,
+    )
+
+
+def _one_shot(value: object) -> OneShotConfig:
+    where = f"triage.{TriageLevel.ONE_SHOT}"
+    raw = _mapping(value, where)
+    _check_keys(raw, _ONE_SHOT_KEYS, where)
+    backend = _member(Backend, raw.get("backend"), f"{where}.backend")
+    command = _judge_command(raw["command"], f"{where}.command") if "command" in raw else ()
+    if backend == Backend.COMMAND and not command:
+        msg = f"{where}.command: required with backend {backend.value!r}"
+        raise ConfigError(msg)
+    defaults = OneShotConfig()
+    return OneShotConfig(
+        backend=backend,
+        command=command,
+        model=_text(raw["model"], f"{where}.model") if "model" in raw else defaults.model,
         max_candidates_per_call=_count(
             raw.get("max_candidates_per_call", defaults.max_candidates_per_call),
-            "triage.max_candidates_per_call",
+            f"{where}.max_candidates_per_call",
             1,
         ),
         max_file_lines=_count(
-            raw.get("max_file_lines", defaults.max_file_lines), "triage.max_file_lines", 1
+            raw.get("max_file_lines", defaults.max_file_lines), f"{where}.max_file_lines", 1
         ),
         context_lines=_count(
-            raw.get("context_lines", defaults.context_lines), "triage.context_lines", 0
+            raw.get("context_lines", defaults.context_lines), f"{where}.context_lines", 0
         ),
-        concurrency=_count(raw.get("concurrency", defaults.concurrency), "triage.concurrency", 1),
     )
-    check_triage(result)
-    return result
 
 
-def _triage_command(value: object) -> tuple[str, ...]:
-    argv = _argv(value, "triage.command")
+def _judge_command(value: object, where: str) -> tuple[str, ...]:
+    argv = _argv(value, where)
     if FILES_PLACEHOLDER in argv:
-        msg = f"triage.command: {FILES_PLACEHOLDER} is not available here"
+        msg = f"{where}: {FILES_PLACEHOLDER} is not available here"
         raise ConfigError(msg)
     return argv
 

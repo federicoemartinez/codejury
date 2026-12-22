@@ -7,7 +7,7 @@ import pytest
 from anthropic.types.beta import BetaMessage, BetaTextBlock
 
 from codejury.backends import VERDICTS_SCHEMA, api_backend, command_backend, make_judge
-from codejury.config import Backend, TriageConfig
+from codejury.config import Backend, OneShotConfig
 from codejury.triage import BackendError, Prompt, TriageError, parse_verdicts
 
 FAKE = (sys.executable, str(Path(__file__).parent / "fake_llm.py"))
@@ -154,18 +154,8 @@ def test_missing_command() -> None:
 
 
 def test_make_judge_for_command() -> None:
-    judge = make_judge(TriageConfig(backend=Backend.COMMAND, command=(*FAKE, "ok")))
+    judge = make_judge(OneShotConfig(backend=Backend.COMMAND, command=(*FAKE, "ok")))
     assert judge.backend_id == "command:" + " ".join([*FAKE, "ok"])
-
-
-def test_make_judge_rejects_none() -> None:
-    with pytest.raises(ValueError, match=r"no judge for backend 'none'"):
-        _ = make_judge(TriageConfig(backend=Backend.NONE))
-
-
-def test_make_judge_rejects_host() -> None:
-    with pytest.raises(ValueError, match=r"no judge for backend 'host'"):
-        _ = make_judge(TriageConfig(backend=Backend.HOST))
 
 
 def test_make_judge_for_api(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -181,7 +171,7 @@ def test_make_judge_for_api(monkeypatch: pytest.MonkeyPatch) -> None:
         beta: FakeBeta = FakeBeta()
 
     monkeypatch.setattr(anthropic, "Anthropic", FakeClient)
-    judge = make_judge(TriageConfig(backend=Backend.API, model="claude-opus-5"))
+    judge = make_judge(OneShotConfig(backend=Backend.API, model="claude-opus-5"))
     assert judge.backend_id == "api:claude-opus-5"
     _ = judge.call(PROMPT)
     assert recorder.kwargs["model"] == "claude-opus-5"

@@ -6,7 +6,7 @@ from typing import assert_never, cast
 import anthropic
 from anthropic.types.beta import BetaMessage
 
-from codejury.config import DEFAULT_MODEL, Backend, TriageConfig
+from codejury.config import DEFAULT_MODEL, Backend, OneShotConfig
 from codejury.model import Verdict
 from codejury.triage import BackendError, Call, Judge, Prompt, TriageError
 
@@ -37,18 +37,15 @@ VERDICTS_SCHEMA: dict[str, object] = {
 }
 
 
-def make_judge(triage: TriageConfig) -> Judge:
-    match triage.backend:
+def make_judge(one_shot: OneShotConfig) -> Judge:
+    match one_shot.backend:
         case Backend.API:
-            return Judge(api_backend(triage.model), f"api:{triage.model}")
+            return Judge(api_backend(one_shot.model), f"api:{one_shot.model}")
         case Backend.COMMAND:
-            return Judge(command_backend(triage.command), "command:" + shlex.join(triage.command))
-        case Backend.NONE | Backend.HOST:
-            # .value!r, not !r: Enum's own repr would show "<Backend.NONE: 'none'>"
-            msg = f"make_judge: no judge for backend {triage.backend.value!r}"
-            raise ValueError(msg)
+            command = one_shot.command
+            return Judge(command_backend(command), "command:" + shlex.join(command))
         case _:
-            assert_never(triage.backend)
+            assert_never(one_shot.backend)
 
 
 def api_backend(model: str, create: Create | None = None) -> Call:

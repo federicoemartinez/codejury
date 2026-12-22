@@ -25,6 +25,11 @@ class Verdict(StrEnum):
     UNCERTAIN = "uncertain"
 
 
+class TriageLevel(StrEnum):
+    NONE = "none"
+    ONE_SHOT = "one-shot"
+
+
 # report ordering, most severe first; deliberately not the Status declaration order above
 STATUSES: tuple[Status, ...] = (
     Status.VIOLATION,
@@ -59,6 +64,7 @@ class Finding:
     severity: Severity
     status: Status
     reason: str
+    level: TriageLevel = TriageLevel.NONE
 
 
 def verdict_or_none(value: object) -> Verdict | None:

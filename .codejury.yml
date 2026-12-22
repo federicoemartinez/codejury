@@ -38,6 +38,8 @@ rules:
 
 triage:
   # free tier; the repository is public, so sending its code is acceptable
-  backend: command
-  command: "uvx --from llm==0.38 --with llm-gemini==0.38.1 llm -m gemini-flash-latest -o json_object 1"
+  default: one-shot
   concurrency: 2
+  one-shot:
+    backend: command
+    command: "uvx --from llm==0.38 --with llm-gemini==0.38.1 llm -m gemini-flash-latest -o json_object 1"
