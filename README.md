@@ -225,6 +225,9 @@ Each finding has one of these statuses:
 | `ok` | Not a violation. The reason stays in the report, so you can check it. |
 | `untriaged` | No verdict, and the reason says why: triage is off, the budget ran out, or the model answered with invalid output twice. |
 
+Each finding also shows the level it was assigned (`one-shot` in parentheses after the rule;
+`triage` in the JSON output).
+
 The last line counts the findings by status. It also reports candidates outside the scope,
 candidates dropped because their rule has no question (see below), and sources skipped
 because none of their files were in scope. Use `--format json` for the same data in
