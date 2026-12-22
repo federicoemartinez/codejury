@@ -443,10 +443,10 @@ This repository runs codejury on its own code. Its rules are working examples:
 
 ## Limits
 
-- **It's not a security gate.** In a pull request, the author writes the code the judge
-  reads, and can try to talk it into answering `ok`. codejury tells the judge to treat the
-  code as untrusted data and to answer `uncertain` when the code addresses a reviewer, and
-  every `ok` keeps its reason. Still, keep your security checks deterministic.
+- **It trusts the code it reads.** Whoever writes the code can steer the judge, for example
+  with a comment arguing that a violation is fine, and an agent session runs with whatever
+  tools its `command` grants. Use codejury on code from people you trust. A verdict is not
+  a security gate: keep your security checks deterministic.
 - **A `one-shot` judge sees one file.** Rules that depend on other files end up `uncertain`
   more often. Give them `triage: agent-session`, or use `--triage host`.
 - **Output is text or JSON only.** SARIF, GitLab Code Quality reports and merge request
