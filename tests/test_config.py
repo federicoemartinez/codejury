@@ -72,7 +72,6 @@ def test_valid_config(tmp_path: Path) -> None:
                 source="opengrep",
                 match_id="query-in-loop",
                 prompt="Is it a real query?",
-                severity=Severity.WARNING,
             ),
             RuleConfig(
                 rule_id="strict",
@@ -195,7 +194,6 @@ MATCH = "{match: {source: t, id: x}, "
         (RULES + "{match: {source: t}, prompt: q}", "rules.r.match.id: required"),
         (RULES + "{match: {source: '', id: x}, prompt: q}", "rules.r.match.source: must not be"),
         (RULES + MATCH + "prompt: q, severity: ''}", "rules.r.severity: must not be empty"),
-        (RULES + "{match: {source: t, id: x}}", "rules.r.prompt: required"),
         (RULES + MATCH + "prompt: ' '}", "rules.r.prompt: must not be empty"),
         (
             RULES + MATCH + "prompt: q, severity: fatal}",
@@ -256,6 +254,25 @@ def test_rules_match_on_source_and_id() -> None:
     findings, dropped = apply_rules([other_source, other_source, candidate("q")], (RULE,))
     assert findings == []
     assert dropped == {"other:x": 2, "tool:q": 1}
+
+
+def test_rule_entry_may_omit_prompt_and_severity(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, RULES + "{match: {source: t, id: x}}\n"))
+    assert config.rules == (RuleConfig(rule_id="r", source="t", match_id="x"),)
+
+
+def test_rule_without_prompt_or_severity_keeps_the_candidates_own() -> None:
+    bare = RuleConfig(rule_id="r", source="tool", match_id="x")
+    findings, dropped = apply_rules([candidate("x", "own?", error=True)], (bare,))
+    assert [(f.prompt, f.severity) for f in findings] == [("own?", "error")]
+    assert not dropped
+
+
+def test_rule_severity_alone_still_needs_a_question_from_somewhere() -> None:
+    only_severity = RuleConfig(rule_id="r", source="tool", match_id="x", severity=Severity.ERROR)
+    findings, dropped = apply_rules([candidate("x"), candidate("x", "own?")], (only_severity,))
+    assert [(f.prompt, f.severity) for f in findings] == [("own?", "error")]
+    assert dropped == {"tool:x": 1}
 
 
 def test_triage_defaults_to_no_backend(tmp_path: Path) -> None:

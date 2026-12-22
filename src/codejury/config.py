@@ -57,8 +57,12 @@ class RuleConfig:
     rule_id: str
     source: str
     match_id: str
-    prompt: str
-    severity: Severity
+    prompt: str | None = None
+    severity: Severity | None = None
+
+
+# what a candidate without a rules entry gets: nothing is overridden
+_NO_RULE = RuleConfig(rule_id="", source="", match_id="")
 
 
 @dataclass(frozen=True)
@@ -130,12 +134,12 @@ def apply_rules(
     findings: list[Finding] = []
     dropped: Counter[str] = Counter()
     for candidate in candidates:
-        rule = by_match.get((candidate.source, candidate.rule_id))
-        prompt = rule.prompt if rule else candidate.prompt
+        rule = by_match.get((candidate.source, candidate.rule_id), _NO_RULE)
+        prompt = rule.prompt or candidate.prompt
         if not prompt:
             dropped[f"{candidate.source}:{candidate.rule_id}"] += 1
             continue
-        severity = rule.severity if rule else candidate.severity or Severity.WARNING
+        severity = rule.severity or candidate.severity or Severity.WARNING
         findings.append(
             Finding(
                 candidate=candidate,
@@ -216,31 +220,21 @@ def _rule(rule_id: str, value: object, sources: frozenset[str]) -> RuleConfig:
         defined = ", ".join(sorted(sources))
         msg = f"{where}.match.source: unknown source {source!r}; defined: {defined}"
         raise ConfigError(msg)
-    severity_text = _text(raw.get("severity", Severity.WARNING), f"{where}.severity")
-    try:
-        severity = Severity(severity_text)
-    except ValueError:
-        expected = ", ".join(Severity)
-        msg = f"{where}.severity: expected one of {expected}, got {severity_text!r}"
-        raise ConfigError(msg) from None
     return RuleConfig(
         rule_id=rule_id,
         source=source,
         match_id=_text(match.get("id"), f"{where}.match.id"),
-        prompt=_text(raw.get("prompt"), f"{where}.prompt"),
-        severity=severity,
+        prompt=_text(raw["prompt"], f"{where}.prompt") if "prompt" in raw else None,
+        severity=(
+            _member(Severity, raw["severity"], f"{where}.severity") if "severity" in raw else None
+        ),
     )
 
 
 def _triage(value: object) -> TriageConfig:
     raw = _mapping(value, "triage")
     _check_keys(raw, _TRIAGE_KEYS, "triage")
-    backend_text = _text(raw.get("backend", Backend.NONE), "triage.backend")
-    try:
-        backend = Backend(backend_text)
-    except ValueError:
-        msg = f"triage.backend: expected one of {', '.join(Backend)}, got {backend_text!r}"
-        raise ConfigError(msg) from None
+    backend = _member(Backend, raw.get("backend", Backend.NONE), "triage.backend")
     defaults = TriageConfig()
     result = TriageConfig(
         backend=backend,
@@ -347,6 +341,15 @@ def _text(value: object, where: str) -> str:
         msg = f"{where}: must not be empty"
         raise ConfigError(msg)
     return value
+
+
+def _member[E: StrEnum](kind: type[E], value: object, where: str) -> E:
+    text = _text(value, where)
+    try:
+        return kind(text)
+    except ValueError:
+        msg = f"{where}: expected one of {', '.join(kind)}, got {text!r}"
+        raise ConfigError(msg) from None
 
 
 def _text_list(value: object, where: str) -> tuple[str, ...]:

@@ -290,7 +290,7 @@ The JSON format (`hc-json`) is an array of objects:
 Every candidate needs a question for the judge. codejury looks for it in this order:
 
 1. A `rules:` entry whose `match` names the candidate's source and rule id. Its `prompt`
-   and `severity` win.
+   and `severity` win when set; an entry can leave either out and keep the candidate's own.
 2. The candidate itself: `metadata.triage` in an opengrep rule, or `prompt` in the JSON
    format.
 
