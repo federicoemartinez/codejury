@@ -1,13 +1,22 @@
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
+from itertools import batched
 from pathlib import Path
-from typing import cast
+from typing import assert_never, cast
 
-from codejury.config import Config, OneShotConfig
-from codejury.model import Finding, Severity, Status, TriageLevel, Verdict, verdict_or_none
+from codejury.config import AgentConfig, Config, OneShotConfig
+from codejury.model import (
+    Candidate,
+    Finding,
+    Severity,
+    Status,
+    TriageLevel,
+    Verdict,
+    verdict_or_none,
+)
 
 _FORMAT = (
     '{"verdicts": [{"id": "f1", "reason": "...", '
@@ -40,8 +49,10 @@ class Judgement:
 @dataclass(frozen=True)
 class Batch:
     path: str
+    # one-shot: code sent; agent-session: the file; each candidate's lines and index key the cache
     code: str
     findings: tuple[Finding, ...]
+    level: TriageLevel = TriageLevel.ONE_SHOT
 
 
 class TriageError(ValueError):
@@ -50,6 +61,13 @@ class TriageError(ValueError):
 
 class BackendError(Exception):
     pass
+
+
+class SessionFailure(Exception):  # noqa: N818
+    # only the session's own batch is lost; `error` says whether the run should exit 2
+    def __init__(self, reason: str, *, error: bool) -> None:
+        super().__init__(reason)
+        self.error: bool = error
 
 
 @dataclass(frozen=True)
@@ -85,6 +103,20 @@ def system_prompt(context: str) -> str:
             _guidance(context),
             "",
             "Answer with one JSON object and nothing else, one entry per candidate, reason first:",
+            _FORMAT,
+        ]
+    )
+
+
+def session_prompt(context: str) -> str:
+    return "\n".join(
+        [
+            _guidance(context),
+            "",
+            "Explore the repository as much as each question needs: read the files, follow",
+            "calls, definitions and callers into other files. Do not modify anything.",
+            "",
+            "End your answer with one JSON object, one entry per candidate, reason first:",
             _FORMAT,
         ]
     )
@@ -133,35 +165,54 @@ def host_batches(findings: list[Finding]) -> list[dict[str, object]]:
 
 
 def run(
-    findings: list[Finding], judge: Judge, config: Config, cache: dict[str, Judgement]
+    findings: list[Finding],
+    judge: Judge | None,
+    config: Config,
+    cache: dict[str, Judgement],
+    agent: Judge | None = None,
 ) -> Result:
-    limits = config.triage.one_shot
-    if limits is None:
-        return Result(findings=list(findings), fresh={})
-    system = system_prompt(config.context)
-    done = [f for f in findings if f.level != TriageLevel.ONE_SHOT]
-    batches, unreadable = build_batches(
-        [f for f in findings if f.level == TriageLevel.ONE_SHOT], config.root, limits
-    )
-    done.extend(unreadable)
-    sent, resolved = _collect_pending(
-        batches, judge.backend_id, system, cache, config.triage.max_calls
-    )
+    triage = config.triage
+    lanes: dict[TriageLevel, tuple[Judge, str]] = {}
+    batches: list[Batch] = []
+    done: list[Finding] = []
+    if judge and triage.one_shot:
+        lanes[TriageLevel.ONE_SHOT] = (judge, system_prompt(config.context))
+        built, unreadable = build_batches(
+            _of(findings, TriageLevel.ONE_SHOT), config.root, triage.one_shot
+        )
+        batches += built
+        done += unreadable
+    if agent and triage.agent:
+        lanes[TriageLevel.AGENT_SESSION] = (agent, session_prompt(config.context))
+        built, unreadable = build_sessions(
+            _of(findings, TriageLevel.AGENT_SESSION), config.root, triage.agent
+        )
+        batches += built
+        done += unreadable
+    done += [f for f in findings if f.level not in lanes]
+    batches.sort(key=lambda batch: _rank(batch.findings[0]))
+    sent, resolved = _collect_pending(batches, lanes, cache, triage.max_calls)
     done.extend(resolved)
-    fresh, backend_error, invalid = _run_batches(
-        sent, judge, system, config.triage.concurrency, done
-    )
-    all_invalid = bool(sent) and not backend_error and invalid == len(sent)
-    return Result(findings=done, fresh=fresh, backend_error=backend_error, all_invalid=all_invalid)
+    fresh, error, unanswered = _run_batches(sent, lanes, triage.concurrency, done)
+    all_invalid = bool(sent) and not error and unanswered == len(sent)
+    return Result(findings=done, fresh=fresh, backend_error=error, all_invalid=all_invalid)
+
+
+def _of(findings: list[Finding], level: TriageLevel) -> list[Finding]:
+    return [f for f in findings if f.level == level]
 
 
 def _collect_pending(
-    batches: list[Batch], backend_id: str, system: str, cache: dict[str, Judgement], max_calls: int
+    batches: list[Batch],
+    lanes: dict[TriageLevel, tuple[Judge, str]],
+    cache: dict[str, Judgement],
+    max_calls: int,
 ) -> tuple[list[Batch], list[Finding]]:
     pending: list[Batch] = []
     resolved: list[Finding] = []
     for batch in batches:
-        keys = [cache_key(backend_id, system, batch, f) for f in batch.findings]
+        judge, system = lanes[batch.level]
+        keys = [cache_key(judge.backend_id, system, batch, f) for f in batch.findings]
         rest: list[Finding] = []
         for finding, key in zip(batch.findings, keys, strict=True):
             if key in cache:
@@ -180,52 +231,106 @@ def _collect_pending(
 
 
 def _run_batches(
-    sent: list[Batch], judge: Judge, system: str, concurrency: int, done: list[Finding]
+    sent: list[Batch],
+    lanes: dict[TriageLevel, tuple[Judge, str]],
+    concurrency: int,
+    done: list[Finding],
 ) -> tuple[dict[str, Judgement], str, int]:
     fresh: dict[str, Judgement] = {}
     backend_error = ""
-    invalid = 0
+    session_error = ""
+    unanswered = 0
     failed: list[Batch] = []
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futures = {pool.submit(_ask, batch, judge.call, system): batch for batch in sent}
-        for future in as_completed(futures):
-            batch = futures[future]
-            if future.cancelled():
-                failed.append(batch)
-                continue
-            try:
-                outcome = future.result()
-            except BackendError as exc:
-                failed.append(batch)
-                if not backend_error:
-                    backend_error = str(exc)
-                    for other in futures:
-                        _ = other.cancel()
-                continue
-            if isinstance(outcome, str):
-                invalid += 1
-                done.extend(
-                    replace(f, reason=f"invalid response: {outcome}") for f in batch.findings
-                )
-            else:
-                for finding, judgement in zip(batch.findings, outcome, strict=True):
-                    done.append(_apply(finding, judgement))
-                    fresh[cache_key(judge.backend_id, system, batch, finding)] = judgement
+        futures = {pool.submit(_ask, batch, *lanes[batch.level]): batch for batch in sent}
+        try:
+            for future in as_completed(futures):
+                batch = futures[future]
+                if future.cancelled():
+                    failed.append(batch)
+                    continue
+                try:
+                    outcome = future.result()
+                except BackendError as exc:
+                    failed.append(batch)
+                    if not backend_error:
+                        backend_error = str(exc)
+                        for other in futures:
+                            _ = other.cancel()
+                    continue
+                except SessionFailure as exc:
+                    done.extend(replace(f, reason=str(exc)) for f in batch.findings)
+                    if exc.error:
+                        session_error = session_error or str(exc)
+                    else:
+                        unanswered += 1
+                    continue
+                unanswered += _record(outcome, batch, lanes[batch.level], done, fresh)
+        except KeyboardInterrupt:
+            # leaving the block still waits for running batches, but queued ones never start
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     done.extend(
         replace(f, reason=f"backend error: {backend_error}")
         for batch in failed
         for f in batch.findings
     )
-    return fresh, backend_error, invalid
+    return fresh, backend_error or session_error, unanswered
+
+
+def _record(
+    outcome: list[Judgement] | str,
+    batch: Batch,
+    lane: tuple[Judge, str],
+    done: list[Finding],
+    fresh: dict[str, Judgement],
+) -> int:
+    if isinstance(outcome, str):
+        done.extend(replace(f, reason=f"invalid response: {outcome}") for f in batch.findings)
+        return 1
+    judge, system = lane
+    for finding, judgement in zip(batch.findings, outcome, strict=True):
+        done.append(_apply(finding, judgement))
+        fresh[cache_key(judge.backend_id, system, batch, finding)] = judgement
+    return 0
 
 
 def build_batches(
     findings: list[Finding], root: Path, limits: OneShotConfig
 ) -> tuple[list[Batch], list[Finding]]:
+    groups, unreadable = _read_groups(findings, root)
+    batches: list[Batch] = []
+    for path, group, lines in groups:
+        whole = len(lines) <= limits.max_file_lines
+        for chunk in batched(group, limits.max_candidates_per_call):
+            ranges = (
+                [(1, len(lines))] if whole else _windows(chunk, limits.context_lines, len(lines))
+            )
+            batches.append(Batch(path=path, code=_numbered(lines, ranges), findings=chunk))
+    batches.sort(key=lambda batch: _rank(batch.findings[0]))
+    return batches, unreadable
+
+
+def build_sessions(
+    findings: list[Finding], root: Path, limits: AgentConfig
+) -> tuple[list[Batch], list[Finding]]:
+    groups, unreadable = _read_groups(findings, root)
+    batches = [
+        Batch(path, "\n".join(lines), chunk, TriageLevel.AGENT_SESSION)
+        for path, group, lines in groups
+        for chunk in batched(group, limits.max_candidates_per_call)
+    ]
+    batches.sort(key=lambda batch: _rank(batch.findings[0]))
+    return batches, unreadable
+
+
+def _read_groups(
+    findings: list[Finding], root: Path
+) -> tuple[list[tuple[str, list[Finding], list[str]]], list[Finding]]:
     by_path: dict[str, list[Finding]] = {}
     for finding in sorted(findings, key=_rank):
         by_path.setdefault(finding.candidate.path, []).append(finding)
-    batches: list[Batch] = []
+    groups: list[tuple[str, list[Finding], list[str]]] = []
     unreadable: list[Finding] = []
     root = root.resolve()
     for path, group in by_path.items():
@@ -239,21 +344,20 @@ def build_batches(
             reason = f"cannot read {path}: {exc.strerror or exc}"
             unreadable.extend(replace(f, reason=reason) for f in group)
             continue
-        size = limits.max_candidates_per_call
-        for start in range(0, len(group), size):
-            chunk = group[start : start + size]
-            whole = len(lines) <= limits.max_file_lines
-            ranges = (
-                [(1, len(lines))] if whole else _windows(chunk, limits.context_lines, len(lines))
-            )
-            batches.append(Batch(path=path, code=_numbered(lines, ranges), findings=tuple(chunk)))
-    batches.sort(key=lambda batch: _rank(batch.findings[0]))
-    return batches, unreadable
+        groups.append((path, group, lines))
+    return groups, unreadable
 
 
 def render_prompt(system: str, batch: Batch, ids: dict[str, Finding]) -> Prompt:
     candidates = "\n".join(_describe(key, finding) for key, finding in ids.items())
-    user = f'<code path="{batch.path}">\n{batch.code}\n</code>\n\nCandidates:\n{candidates}\n'
+    match batch.level:
+        case TriageLevel.AGENT_SESSION:
+            user = f"Candidates in {batch.path}:\n{candidates}\n"
+        case TriageLevel.ONE_SHOT | TriageLevel.NONE:
+            code = f'<code path="{batch.path}">\n{batch.code}\n</code>'
+            user = f"{code}\n\nCandidates:\n{candidates}\n"
+        case _:
+            assert_never(batch.level)
     return Prompt(system=system, user=user)
 
 
@@ -300,18 +404,36 @@ def _verdicts_entries(text: str) -> list[object]:
 
 def cache_key(backend_id: str, system: str, batch: Batch, finding: Finding) -> str:
     c = finding.candidate
-    material = [finding.level, backend_id, system, batch.path, batch.code, c.source, c.rule_id]
-    material += [c.start_line, c.end_line, c.message, finding.prompt]
+    material: list[object] = [batch.level, backend_id, system, batch.path, c.source, c.rule_id]
+    material += [c.message, finding.prompt]
+    match batch.level:
+        case TriageLevel.AGENT_SESSION:
+            material += _anchor(batch.code, c)
+        case TriageLevel.ONE_SHOT | TriageLevel.NONE:
+            material += [batch.code, c.start_line, c.end_line]
+        case _:
+            assert_never(batch.level)
     return hashlib.sha256(json.dumps(material).encode()).hexdigest()
 
 
-def _ask(batch: Batch, call: Call, system: str) -> list[Judgement] | str:
+def _anchor(code: str, candidate: Candidate) -> list[object]:
+    # the candidate's own lines and how many identical spans precede them; no line numbers,
+    # so code added above does not invalidate an agent verdict
+    lines = code.splitlines()
+    span = lines[candidate.start_line - 1 : candidate.end_line]
+    earlier = sum(lines[i : i + len(span)] == span for i in range(candidate.start_line - 1))
+    return ["\n".join(span), earlier]
+
+
+def _ask(batch: Batch, judge: Judge, system: str) -> list[Judgement] | str:
     ids = {f"f{index}": finding for index, finding in enumerate(batch.findings, 1)}
     prompt = render_prompt(system, batch, ids)
+    # an agent session is too slow and costly to repeat for a malformed answer
+    attempts = 1 if batch.level == TriageLevel.AGENT_SESSION else 2
     error = ""
-    for _attempt in range(2):
+    for _attempt in range(attempts):
         try:
-            judgements = parse_verdicts(call(prompt), list(ids))
+            judgements = parse_verdicts(judge.call(prompt), list(ids))
         except TriageError as exc:
             error = str(exc)
         else:
@@ -353,7 +475,7 @@ def _describe(key: str, finding: Finding) -> str:
     )
 
 
-def _windows(findings: list[Finding], context: int, total: int) -> list[tuple[int, int]]:
+def _windows(findings: Sequence[Finding], context: int, total: int) -> list[tuple[int, int]]:
     spans = sorted(
         (max(1, f.candidate.start_line - context), min(total, f.candidate.end_line + context))
         for f in findings

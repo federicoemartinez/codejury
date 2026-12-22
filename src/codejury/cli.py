@@ -7,7 +7,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import assert_never
 
-from codejury.backends import make_judge
+from codejury.backends import make_agent_judge, make_judge
 from codejury.config import (
     Config,
     ConfigError,
@@ -45,6 +45,7 @@ class TriageOverride(StrEnum):
     NONE = "none"
     HOST = "host"
     ONE_SHOT = "one-shot"
+    AGENT_SESSION = "agent-session"
 
 
 class ScanArgs(argparse.Namespace):
@@ -156,6 +157,8 @@ def _forced_level(override: TriageOverride | None) -> TriageLevel | None:
             return TriageLevel.NONE
         case TriageOverride.ONE_SHOT:
             return TriageLevel.ONE_SHOT
+        case TriageOverride.AGENT_SESSION:
+            return TriageLevel.AGENT_SESSION
         case _:
             assert_never(override)
 
@@ -173,12 +176,21 @@ def _render(summary: Summary, context: str, output_format: OutputFormat, *, host
 
 
 def _triage(findings: list[Finding], config: Config, args: ScanArgs) -> tuple[list[Finding], str]:
-    one_shot = config.triage.one_shot
-    if one_shot is None or all(f.level != TriageLevel.ONE_SHOT for f in findings):
+    triage = config.triage
+    levels = {f.level for f in findings}
+    judge = (
+        make_judge(triage.one_shot) if triage.one_shot and TriageLevel.ONE_SHOT in levels else None
+    )
+    agent = (
+        make_agent_judge(triage.agent, config.root)
+        if triage.agent and TriageLevel.AGENT_SESSION in levels
+        else None
+    )
+    if judge is None and agent is None:
         return findings, ""
     path = cache_path(config.root)
     stored = load_cache(path)
-    result = run(findings, make_judge(one_shot), config, {} if args.no_cache else stored)
+    result = run(findings, judge, config, {} if args.no_cache else stored, agent=agent)
     save_cache(path, stored | result.fresh)
     if result.all_invalid:
         _ = sys.stderr.write("codejury: every triage call failed; findings stay untriaged\n")

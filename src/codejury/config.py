@@ -22,10 +22,13 @@ _TOP_KEYS = frozenset({"context", "sources", "rules", "triage"})
 _SOURCE_KEYS = frozenset({"cmd", "format", "python", "include", "options"})
 _RULE_KEYS = frozenset({"match", "severity", "prompt", "triage"})
 _MATCH_KEYS = frozenset({"source", "id"})
-_TRIAGE_KEYS = frozenset({"default", "max_calls", "concurrency", TriageLevel.ONE_SHOT})
+_TRIAGE_KEYS = frozenset(
+    {"default", "max_calls", "concurrency", TriageLevel.ONE_SHOT, TriageLevel.AGENT_SESSION}
+)
 _ONE_SHOT_KEYS = frozenset(
     {"backend", "command", "model", "max_candidates_per_call", "max_file_lines", "context_lines"}
 )
+_AGENT_KEYS = frozenset({"command", "max_candidates_per_call", "timeout"})
 
 
 class ConfigError(ValueError):
@@ -67,11 +70,19 @@ class OneShotConfig:
 
 
 @dataclass(frozen=True)
+class AgentConfig:
+    command: tuple[str, ...] = ()
+    max_candidates_per_call: int = 5
+    timeout: int = 600
+
+
+@dataclass(frozen=True)
 class TriageConfig:
     default: TriageLevel = TriageLevel.NONE
     max_calls: int = 50
     concurrency: int = 4
     one_shot: OneShotConfig | None = None
+    agent: AgentConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +140,8 @@ def require_judge(triage: TriageConfig, level: TriageLevel, where: str) -> None:
             configured = True
         case TriageLevel.ONE_SHOT:
             configured = triage.one_shot is not None
+        case TriageLevel.AGENT_SESSION:
+            configured = triage.agent is not None
         case _:
             assert_never(level)
     if not configured:
@@ -254,6 +267,9 @@ def _triage(value: object) -> TriageConfig:
         max_calls=_count(raw.get("max_calls", defaults.max_calls), "triage.max_calls", 1),
         concurrency=_count(raw.get("concurrency", defaults.concurrency), "triage.concurrency", 1),
         one_shot=_one_shot(raw[TriageLevel.ONE_SHOT]) if TriageLevel.ONE_SHOT in raw else None,
+        agent=(
+            _agent(raw[TriageLevel.AGENT_SESSION]) if TriageLevel.AGENT_SESSION in raw else None
+        ),
     )
 
 
@@ -282,6 +298,22 @@ def _one_shot(value: object) -> OneShotConfig:
         context_lines=_count(
             raw.get("context_lines", defaults.context_lines), f"{where}.context_lines", 0
         ),
+    )
+
+
+def _agent(value: object) -> AgentConfig:
+    where = f"triage.{TriageLevel.AGENT_SESSION}"
+    raw = _mapping(value, where)
+    _check_keys(raw, _AGENT_KEYS, where)
+    defaults = AgentConfig()
+    return AgentConfig(
+        command=_judge_command(raw.get("command"), f"{where}.command"),
+        max_candidates_per_call=_count(
+            raw.get("max_candidates_per_call", defaults.max_candidates_per_call),
+            f"{where}.max_candidates_per_call",
+            1,
+        ),
+        timeout=_count(raw.get("timeout", defaults.timeout), f"{where}.timeout", 1),
     )
 
 

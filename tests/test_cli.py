@@ -381,3 +381,75 @@ def test_triage_override_forces_one_shot_over_the_default(
     judged_project(repo, "violation", rule_extra=", triage: none")
     monkeypatch.chdir(repo)
     assert main(["scan", "--triage", "one-shot"]) == 1
+
+
+def test_forcing_agent_session_needs_its_block(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ = project(repo)
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--triage", "agent-session"]) == 2
+    assert "agent-session needs a triage.agent-session block" in capsys.readouterr().err
+
+
+FAKE_AGENT = Path(__file__).parent / "fake_agent.py"
+
+
+def agent_project(repo: Path, mode: str, extra: str = "") -> None:
+    agent = f"{shlex.quote(sys.executable)} {shlex.quote(str(FAKE_AGENT))} {mode}"
+    _ = project(repo)
+    config = (repo / ".codejury.yml").read_text(encoding="utf-8")
+    config += (
+        "rules:\n"
+        "  strict: {match: {source: fake, id: r}, prompt: q, severity: error,"
+        " triage: agent-session}\n"
+    )
+    config += f"triage: {{agent-session: {{command: '{agent}'{extra}}}}}\n"
+    _ = commit(repo, {".codejury.yml": config})
+
+
+def test_agent_session_runs_in_the_project_root(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent_project(repo, "violation")
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(elsewhere)
+        assert main(["scan", "--config", str(repo / ".codejury.yml"), "--format", "json"]) == 1
+    findings, _ = parse(capsys.readouterr().out)
+    assert {(f["status"], f["reason"], f["triage"]) for f in findings} == {
+        ("violation", str(repo), "agent-session")
+    }
+
+
+def test_agent_timeout_leaves_candidates_untriaged_without_failing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent_project(repo, "sleep", extra=", timeout: 1")
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--format", "json"]) == 0
+    findings, summary = parse(capsys.readouterr().out)
+    assert {(f["status"], f["reason"]) for f in findings} == {
+        ("untriaged", "agent timed out after 1s")
+    }
+    assert summary["errors"] == []
+
+
+def test_a_failing_agent_leaves_candidates_untriaged_without_failing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agent_project(repo, "fail")
+    monkeypatch.chdir(repo)
+    assert main(["scan", "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    findings, _ = parse(captured.out)
+    assert {f["status"] for f in findings} == {"untriaged"}
+    assert all("exited with 1: budget limit reached" in cast("str", f["reason"]) for f in findings)
+    assert "every triage call failed" in captured.err
+
+
+def test_agent_verdicts_are_cached(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent_project(repo, "ok")
+    monkeypatch.chdir(repo)
+    assert main(["scan"]) == 0
+    assert load_cache(cache_path(repo))

@@ -1,3 +1,4 @@
+import shlex
 import sys
 from pathlib import Path
 
@@ -6,9 +7,16 @@ import httpx2
 import pytest
 from anthropic.types.beta import BetaMessage, BetaTextBlock
 
-from codejury.backends import VERDICTS_SCHEMA, api_backend, command_backend, make_judge
-from codejury.config import Backend, OneShotConfig
-from codejury.triage import BackendError, Prompt, TriageError, parse_verdicts
+from codejury.backends import (
+    VERDICTS_SCHEMA,
+    agent_backend,
+    api_backend,
+    command_backend,
+    make_agent_judge,
+    make_judge,
+)
+from codejury.config import AgentConfig, Backend, OneShotConfig
+from codejury.triage import BackendError, Prompt, SessionFailure, TriageError, parse_verdicts
 
 FAKE = (sys.executable, str(Path(__file__).parent / "fake_llm.py"))
 PROMPT = Prompt(system="S", user="Candidates:\n- id: f1\n- id: f2\n")
@@ -175,3 +183,39 @@ def test_make_judge_for_api(monkeypatch: pytest.MonkeyPatch) -> None:
     assert judge.backend_id == "api:claude-opus-5"
     _ = judge.call(PROMPT)
     assert recorder.kwargs["model"] == "claude-opus-5"
+
+
+FAKE_AGENT = (sys.executable, str(Path(__file__).parent / "fake_agent.py"))
+
+
+def test_agent_backend_runs_in_the_given_directory(tmp_path: Path) -> None:
+    out = agent_backend((*FAKE_AGENT, "ok"), tmp_path, 30)(PROMPT)
+    verdicts = parse_verdicts(out, ["f1", "f2"])
+    assert verdicts["f1"].reason == str(tmp_path.resolve())
+
+
+def test_agent_timeout_is_a_failure_but_not_an_error(tmp_path: Path) -> None:
+    with pytest.raises(SessionFailure, match=r"^agent timed out after 1s$") as excinfo:
+        _ = agent_backend((*FAKE_AGENT, "sleep"), tmp_path, 1)(PROMPT)
+    assert excinfo.value.error is False
+
+
+def test_agent_exit_code_is_a_failure_with_the_stderr_head_but_not_an_error(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(SessionFailure) as excinfo:
+        _ = agent_backend((*FAKE_AGENT, "fail"), tmp_path, 30)(PROMPT)
+    assert str(excinfo.value).endswith("exited with 1: budget limit reached\nmore detail")
+    assert excinfo.value.error is False
+
+
+def test_agent_that_cannot_start_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(SessionFailure, match=r"^cannot run no-such-agent-xyz: ") as excinfo:
+        _ = agent_backend(("no-such-agent-xyz",), tmp_path, 30)(PROMPT)
+    assert excinfo.value.error is True
+
+
+def test_make_agent_judge(tmp_path: Path) -> None:
+    judge = make_agent_judge(AgentConfig(command=(*FAKE_AGENT, "ok")), tmp_path)
+    assert judge.backend_id == "agent:" + shlex.join((*FAKE_AGENT, "ok"))
+    assert parse_verdicts(judge.call(PROMPT), ["f1", "f2"])["f2"].verdict == "ok"

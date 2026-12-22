@@ -28,6 +28,7 @@ class Verdict(StrEnum):
 class TriageLevel(StrEnum):
     NONE = "none"
     ONE_SHOT = "one-shot"
+    AGENT_SESSION = "agent-session"
 
 
 # report ordering, most severe first; deliberately not the Status declaration order above

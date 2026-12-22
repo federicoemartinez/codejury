@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from codejury.config import Config, OneShotConfig, TriageConfig
+from codejury.config import AgentConfig, Config, OneShotConfig, TriageConfig
 from codejury.model import Candidate, Finding, Severity, Status, TriageLevel, Verdict
 from codejury.triage import (
     BackendError,
@@ -15,20 +15,27 @@ from codejury.triage import (
     Judge,
     Judgement,
     Prompt,
+    SessionFailure,
     TriageError,
     build_batches,
+    build_sessions,
     cache_key,
     host_batches,
     host_instructions,
     parse_verdicts,
     render_prompt,
     run,
+    session_prompt,
     system_prompt,
 )
 
 
 def finding(
-    path: str, line: int, severity: Severity = Severity.WARNING, end: int | None = None
+    path: str,
+    line: int,
+    severity: Severity = Severity.WARNING,
+    end: int | None = None,
+    level: TriageLevel = TriageLevel.ONE_SHOT,
 ) -> Finding:
     candidate = Candidate(
         source="t", rule_id="r", path=path, start_line=line, end_line=end or line, message="m"
@@ -39,7 +46,7 @@ def finding(
         severity=severity,
         status=Status.UNTRIAGED,
         reason="no-triage",
-        level=TriageLevel.ONE_SHOT,
+        level=level,
     )
 
 
@@ -54,10 +61,19 @@ def answer(*verdicts: tuple[str, str], missing: str = "") -> str:
     )
 
 
-def config(root: Path, *, max_calls: int = 50, concurrency: int = 4, **limits: int) -> Config:
+def config(
+    root: Path,
+    *,
+    max_calls: int = 50,
+    concurrency: int = 4,
+    agent: AgentConfig | None = None,
+    **limits: int,
+) -> Config:
     # OneShotConfig(**limits) would type-check `limits` values against `backend` too
     one_shot = replace(OneShotConfig(), **limits)
-    triage = TriageConfig(max_calls=max_calls, concurrency=concurrency, one_shot=one_shot)
+    triage = TriageConfig(
+        max_calls=max_calls, concurrency=concurrency, one_shot=one_shot, agent=agent
+    )
     return Config(root=root, context="ctx", sources=(), rules=(), triage=triage)
 
 
@@ -595,6 +611,27 @@ def test_a_backend_error_cancels_batches_not_yet_started(tmp_path: Path) -> None
     assert result.backend_error == "down"
 
 
+def test_ctrl_c_stops_batches_not_yet_started(tmp_path: Path) -> None:
+    for name in ("a.py", "b.py", "c.py"):
+        write_lines(tmp_path, name, 3)
+    called: list[str] = []
+
+    def interrupted(prompt: Prompt) -> str:
+        called.append(prompt.user.split('"')[1])
+        if len(called) == 1:
+            raise KeyboardInterrupt
+        # gives the main thread time to cancel what is still queued
+        time.sleep(0.1)
+        return answer(("f1", "ok"))
+
+    findings = [finding("a.py", 1), finding("b.py", 1), finding("c.py", 1)]
+    with pytest.raises(KeyboardInterrupt):
+        _ = run(findings, Judge(interrupted, "t"), config(tmp_path, concurrency=1), {})
+    # b.py may already be running when the interrupt arrives; c.py is still queued
+    assert called[0] == "a.py"
+    assert "c.py" not in called
+
+
 def test_a_second_backend_error_does_not_override_the_first(tmp_path: Path) -> None:
     write_lines(tmp_path, "a.py", 3)
     write_lines(tmp_path, "b.py", 3)
@@ -656,8 +693,8 @@ def test_cache_key_changes_with_what_was_judged() -> None:
         "t", "S", Batch("a.py", "    1  y", batch.findings), finding("a.py", 1)
     )
     assert base != cache_key("t", "S", batch, finding("a.py", 1, end=2))
-    other_level = replace(finding("a.py", 1), level=TriageLevel.NONE)
-    assert base != cache_key("t", "S", batch, other_level)
+    other_level = replace(batch, level=TriageLevel.AGENT_SESSION)
+    assert base != cache_key("t", "S", other_level, finding("a.py", 1))
 
 
 def unreachable(_: Prompt) -> str:
@@ -678,3 +715,173 @@ def test_run_without_a_one_shot_block_judges_nothing(tmp_path: Path) -> None:
     bare = replace(config(tmp_path), triage=TriageConfig())
     result = run([finding("a.py", 1)], Judge(unreachable, "t"), bare, {})
     assert result.findings == [finding("a.py", 1)]
+
+
+AGENT = AgentConfig(command=("agent",), max_candidates_per_call=2)
+
+
+def session(path: str, line: int, severity: Severity = Severity.WARNING) -> Finding:
+    return finding(path, line, severity, level=TriageLevel.AGENT_SESSION)
+
+
+def test_session_prompt_asks_to_explore_and_answer_with_json() -> None:
+    text = session_prompt("Hexagonal.")
+    assert "Project context:\nHexagonal." in text
+    assert "Explore the repository" in text
+    assert text.endswith('"missing": ""}]}')
+
+
+def test_sessions_keep_the_whole_file_unnumbered_and_chunk_by_their_limit(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    findings = [session("a.py", 1), session("a.py", 2), session("a.py", 3)]
+    batches, unreadable = build_sessions(findings, tmp_path, AGENT)
+    assert unreadable == []
+    assert [(b.code, len(b.findings), b.level) for b in batches] == [
+        ("line 1\nline 2\nline 3", 2, TriageLevel.AGENT_SESSION),
+        ("line 1\nline 2\nline 3", 1, TriageLevel.AGENT_SESSION),
+    ]
+
+
+def test_session_prompt_carries_no_code() -> None:
+    batch = Batch("a.py", "secret = 1", (session("a.py", 1),), TriageLevel.AGENT_SESSION)
+    prompt = render_prompt("SYSTEM", batch, {"f1": session("a.py", 1)})
+    assert prompt.user == (
+        "Candidates in a.py:\n"
+        "- id: f1\n  rule: t/r\n  lines: 1-1\n  tool message: m\n  question: q?\n"
+    )
+
+
+def test_agent_cache_key_ignores_code_above_the_candidate() -> None:
+    def key(code: str, line: int) -> str:
+        batch = Batch("a.py", code, (session("a.py", line),), TriageLevel.AGENT_SESSION)
+        return cache_key("agent:x", "S", batch, session("a.py", line))
+
+    base = key("a\nb\nc", 3)
+    assert base == key("new\na\nb\nc", 4)  # a line added above
+    assert base == key("A\nb\nc", 3)  # an earlier line edited
+    assert base != key("a\nb\nC", 3)  # the candidate's own line edited
+    assert key("c\nc", 1) != key("c\nc", 2)  # identical lines are told apart
+
+
+def test_run_judges_agent_sessions_with_their_own_prompt(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    prompts: list[Prompt] = []
+
+    def call(prompt: Prompt) -> str:
+        prompts.append(prompt)
+        return "I looked around.\n" + answer(("f1", "violation"))
+
+    result = run(
+        [session("a.py", 1)], None, config(tmp_path, agent=AGENT), {}, agent=Judge(call, "agent")
+    )
+    assert [(f.status, f.reason) for f in result.findings] == [("violation", "because")]
+    assert prompts[0].system == session_prompt("ctx")
+    assert "<code" not in prompts[0].user
+    assert len(result.fresh) == 1
+
+
+def test_an_invalid_agent_answer_is_not_retried(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    calls: list[Prompt] = []
+
+    def wrapped(prompt: Prompt) -> str:
+        calls.append(prompt)
+        return '{"result": "{\\"verdicts\\": []}"}'
+
+    result = run(
+        [session("a.py", 1)], None, config(tmp_path, agent=AGENT), {}, agent=Judge(wrapped, "a")
+    )
+    assert len(calls) == 1
+    assert [f.status for f in result.findings] == ["untriaged"]
+    assert result.findings[0].reason.startswith("invalid response: ")
+
+
+def test_a_timed_out_session_loses_only_its_batch_and_is_not_an_error(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+
+    def slow_on_a(prompt: Prompt) -> str:
+        if "a.py" in prompt.user:
+            msg = "agent timed out after 1s"
+            raise SessionFailure(msg, error=False)
+        return answer(("f1", "ok"))
+
+    result = run(
+        [session("a.py", 1, Severity.ERROR), session("b.py", 1)],
+        None,
+        config(tmp_path, concurrency=1, agent=AGENT),
+        {},
+        agent=Judge(slow_on_a, "a"),
+    )
+    assert sorted((f.candidate.path, f.status, f.reason) for f in result.findings) == [
+        ("a.py", "untriaged", "agent timed out after 1s"),
+        ("b.py", "ok", "because"),
+    ]
+    assert result.backend_error == ""
+
+
+def test_a_failed_session_is_an_error_but_does_not_cancel_the_others(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+
+    def broken_on_a(prompt: Prompt) -> str:
+        if "a.py" in prompt.user:
+            msg = "agent exited with 1: boom"
+            raise SessionFailure(msg, error=True)
+        return answer(("f1", "ok"))
+
+    result = run(
+        [session("a.py", 1, Severity.ERROR), session("b.py", 1)],
+        None,
+        config(tmp_path, concurrency=1, agent=AGENT),
+        {},
+        agent=Judge(broken_on_a, "a"),
+    )
+    assert sorted((f.candidate.path, f.status, f.reason) for f in result.findings) == [
+        ("a.py", "untriaged", "agent exited with 1: boom"),
+        ("b.py", "ok", "because"),
+    ]
+    assert result.backend_error == "agent exited with 1: boom"
+
+
+def test_sessions_that_all_fail_without_an_error_count_as_all_invalid(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+
+    def capped(_: Prompt) -> str:
+        msg = "agent exited with 1: max turns"
+        raise SessionFailure(msg, error=False)
+
+    result = run(
+        [session("a.py", 1), session("b.py", 1)],
+        None,
+        config(tmp_path, agent=AGENT),
+        {},
+        agent=Judge(capped, "a"),
+    )
+    assert [f.status for f in result.findings] == ["untriaged", "untriaged"]
+    assert result.all_invalid is True
+    assert result.backend_error == ""
+
+
+def test_both_levels_share_one_budget_most_severe_first(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    write_lines(tmp_path, "b.py", 3)
+    result = run(
+        [finding("a.py", 1), session("b.py", 1, Severity.ERROR)],
+        Judge(unreachable, "one-shot"),
+        config(tmp_path, max_calls=1, agent=AGENT),
+        {},
+        agent=Judge(lambda _: answer(("f1", "violation")), "agent"),
+    )
+    assert sorted((f.candidate.path, f.status, f.reason) for f in result.findings) == [
+        ("a.py", "untriaged", "budget exhausted"),
+        ("b.py", "violation", "because"),
+    ]
+
+
+def test_a_level_without_its_judge_passes_through(tmp_path: Path) -> None:
+    write_lines(tmp_path, "a.py", 3)
+    waiting = session("a.py", 1)
+    result = run([waiting], Judge(unreachable, "t"), config(tmp_path, agent=AGENT), {})
+    assert result.findings == [waiting]
